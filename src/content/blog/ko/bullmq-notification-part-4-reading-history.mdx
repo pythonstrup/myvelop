@@ -9,7 +9,9 @@ seriesOrder: 4
 socialImage: "../../../assets/blog/bullmq-notification-part-4-reading-history/og.png"
 ---
 import ColumnarLayoutDemo from "@/materials/bullmq-notification-part-4-reading-history/ColumnarLayoutDemo";
+import FlattenDiagram from "@/materials/bullmq-notification-part-4-reading-history/FlattenDiagram";
 import ParquetLayoutDemo from "@/materials/bullmq-notification-part-4-reading-history/ParquetLayoutDemo";
+import QueryCostTimingDiagram from "@/materials/bullmq-notification-part-4-reading-history/QueryCostTimingDiagram";
 import RangeReadDemo from "@/materials/bullmq-notification-part-4-reading-history/RangeReadDemo";
 import RowGroupPruningDemo from "@/materials/bullmq-notification-part-4-reading-history/RowGroupPruningDemo";
 import SmallFilesDemo from "@/materials/bullmq-notification-part-4-reading-history/SmallFilesDemo";
@@ -151,6 +153,10 @@ COPY (
 
 복제가 낭비로 보일 수 있는데 열 기반에서는 성립하지 않는 걱정이다. `sent_at`이나 `template_type` 같은 그룹 필드는 수신자 수만큼 반복되지만 같은 값의 반복은 사전 인코딩이 거의 0에 가깝게 압축한다. 행 지향 DB에서 비정규화가 비싼 것과 달리 여기서는 사실상 공짜이고, 이후의 모든 쿼리가 조인 없이 `WHERE`와 `GROUP BY`만으로 끝난다. 예외는 `variables`다. 템플릿마다 키가 달라서 고정 컬럼으로 펼 수 없으니 MAP 타입으로 담아 두고 필요할 때 키로 꺼낸다.
 
+그룹 객체 하나를 펼치면 그룹 필드가 행마다 복제되지만, 저장할 때는 사전 한 칸과 번호로 줄어든다.
+
+<FlattenDiagram />
+
 평탄화하고 나면 그룹은 구조가 아니라 컬럼 값이 된다. 한 시간대에 발송 그룹이 몇 개였든 쿼리 입장에서는 행이 더 많은 것뿐이고, 시간대별이든 템플릿별이든 그룹별이든 원하는 축으로 다시 묶으면 된다.
 
 ```sql
@@ -260,7 +266,11 @@ Parquet를 검토하면 Iceberg가 따라 나온다. Parquet 파일 위에 테�
 | 데이터 벌 수 | 1벌 | 2벌 | 2벌(원본·변환본) | 2벌 |
 | 맞는 때 | 조회가 드물다 | 최신성·응답 시간이 요구다 | 조회가 잦고 인프라는 안 늘리고 싶다 | 라이터가 여럿이거나 행 삭제가 잦다 |
 
-표를 보면 <strong>첫 번째와 두 번째가 양 끝이고 세 번째가 그 사이</strong>라는 게 드러난다. 첫 번째 안은 아무것도 만들지 않는 대신 읽을 때마다 대가를 치르고, 두 번째 안은 상시로 대가를 치르는 대신 읽을 때 공짜다. 세 번째 안은 그 대가를 하루 한 번으로 몰아둔다. 다만 빈도가 이 셋을 한 줄로 세우지는 않는다. 조회가 잦아질수록 첫 번째 안은 시간으로도 요금으로도 빠르게 나빠지지만 그렇다고 두 번째 안 쪽으로 밀려나지는 않는다. <strong>빈도는 첫 번째 안을 접게 하는 축이고, 두 번째 안과 세 번째 안을 가르는 것은 최신성과 상시 인프라다.</strong>
+표에 적은 조회 비용의 모양을 하루 위에 옮겨 그리면 세 안이 각각 언제 대가를 치르는지 보인다.
+
+<QueryCostTimingDiagram />
+
+표를 보면 <strong>첫 번째와 두 번째가 양 끝이고 세 번째가 그 사이</strong>라는 게 드러난다. 첫 번째 안은 아무것도 만들지 않는 대신 읽을 때마다 대가를 치르고, 두 번째 안은 상시로 대가를 치르는 대신 읽을 때 드는 대가가 작다. 세 번째 안은 그 대가를 하루 한 번으로 몰아둔다. 다만 빈도가 이 셋을 한 줄로 세우지는 않는다. 조회가 잦아질수록 첫 번째 안은 시간으로도 요금으로도 빠르게 나빠지지만 그렇다고 두 번째 안 쪽으로 밀려나지는 않는다. <strong>빈도는 첫 번째 안을 접게 하는 축이고, 두 번째 안과 세 번째 안을 가르는 것은 최신성과 상시 인프라다.</strong>
 
 ### 읽는 방식을 고르는 기준
 

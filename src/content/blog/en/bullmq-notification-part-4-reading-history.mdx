@@ -9,7 +9,9 @@ seriesOrder: 4
 socialImage: "../../../assets/blog/bullmq-notification-part-4-reading-history/og.png"
 ---
 import ColumnarLayoutDemo from "@/materials/bullmq-notification-part-4-reading-history/ColumnarLayoutDemo";
+import FlattenDiagram from "@/materials/bullmq-notification-part-4-reading-history/FlattenDiagram";
 import ParquetLayoutDemo from "@/materials/bullmq-notification-part-4-reading-history/ParquetLayoutDemo";
+import QueryCostTimingDiagram from "@/materials/bullmq-notification-part-4-reading-history/QueryCostTimingDiagram";
 import RangeReadDemo from "@/materials/bullmq-notification-part-4-reading-history/RangeReadDemo";
 import RowGroupPruningDemo from "@/materials/bullmq-notification-part-4-reading-history/RowGroupPruningDemo";
 import SmallFilesDemo from "@/materials/bullmq-notification-part-4-reading-history/SmallFilesDemo";
@@ -151,6 +153,10 @@ The example is written in DuckDB syntax. Several tools can run this SQL, so the 
 
 The copying may look wasteful, but that worry does not hold in a columnar format. Group fields such as `sent_at` or `template_type` repeat as many times as there are recipients, yet a repetition of identical values is what dictionary encoding compresses to nearly nothing. Unlike denormalization in a row-oriented DB, here it is effectively free, and every query afterwards finishes with `WHERE` and `GROUP BY` alone, no joins. The exception is `variables`. Keys differ per template so it cannot be spread into fixed columns; it goes into a MAP type and values are pulled out by key when needed.
 
+Flatten one group object and its group fields are copied onto every row, yet once stored they shrink to a single dictionary entry and an index per row.
+
+<FlattenDiagram lang="en" />
+
 Once flattened, a group is a column value rather than a structure. However many send groups fell in one hour, the query just sees more rows, and you can regroup along whatever axis you want, whether by hour, by template, or by group.
 
 ```sql
@@ -260,7 +266,11 @@ This option fits when <strong>there are several writers or row-level deletes are
 | Copies of the data | 1 | 2 | 2 (source and converted) | 2 |
 | Right when | Queries are rare | Freshness and response time are requirements | Queries are frequent and you do not want more infrastructure | Several writers or frequent row deletes |
 
-The table shows that <strong>the first and second are the two ends and the third sits between them</strong>. The first option builds nothing and pays every time it reads; the second pays continuously and reads for free. The third piles that price into once a day. Frequency does not line the three up in a row, though. The more frequent the queries, the faster the first option degrades in both time and money, but that does not push you toward the second. <strong>Frequency is the axis that retires the first option, and what separates the second from the third is freshness and always-on infrastructure.</strong>
+Lay the shape of the query cost from the table over a single day, and you can see when each of the three options pays.
+
+<QueryCostTimingDiagram lang="en" />
+
+The table shows that <strong>the first and second are the two ends and the third sits between them</strong>. The first option builds nothing and pays every time it reads; the second pays continuously and pays little when it reads. The third piles that price into once a day. Frequency does not line the three up in a row, though. The more frequent the queries, the faster the first option degrades in both time and money, but that does not push you toward the second. <strong>Frequency is the axis that retires the first option, and what separates the second from the third is freshness and always-on infrastructure.</strong>
 
 ### Choosing how to read
 

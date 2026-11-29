@@ -11,6 +11,8 @@ socialImage: "../../../assets/blog/bullmq-notification-part-2-rate-limit/og.png"
 
 import WindowEdgeDiagram from "@/materials/bullmq-notification-part-2-rate-limit/WindowEdgeDiagram";
 import SlidingLogDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SlidingLogDiagram";
+import TokenBucketDemo from "@/materials/bullmq-notification-part-2-rate-limit/TokenBucketDemo";
+import AdaptiveRateDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AdaptiveRateDiagram";
 import BackoffLanesDiagram from "@/materials/bullmq-notification-part-2-rate-limit/BackoffLanesDiagram";
 import SharedAccountDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SharedAccountDiagram";
 
@@ -115,6 +117,10 @@ In any five seconds, the most that can go out is the tokens in the bucket at the
 -   Refill 20 per second and 100 are added in five seconds, leaving no room to save any up in the bucket.
 -   Refill 18 per second with a bucket of 10, and the sum is 100. You can send a burst of 10 right away, but in exchange you send only up to 90 per five seconds.
 
+Let's follow both settings through a burst that built up after a quiet spell, watching the tokens in the bucket and the sends in the last five seconds.
+
+<TokenBucketDemo lang="en" client:visible />
+
 The bigger the bucket, the more the average has to come down. If the external API states its limit in bucket form from the start, such as "20 per second, bursts of up to 30," you can carry those numbers over as they are, so this approach fits best.
 
 It stores two things: the number of tokens left and the time of the last refill.
@@ -194,6 +200,10 @@ This option fits when one queue sends to only one account, and it is clear that 
 When a 429 comes, slow the limiter down, and when there has been no 429 for a while, speed it back up little by little. Cutting sharply on a rejection and increasing slowly while successes continue is the same idea as TCP congestion control. The AWS SDK's adaptive retry mode works this way. A client-side rate limiter watches throttling responses and adjusts the send rate, delaying not only retries but first attempts too.
 
 Suppose we send at 100 per five seconds, halve the rate on a 429, and raise it by 5 for every five seconds that pass without a 429. If someone else is using the same account at 30 per five seconds, our share is 70. The rate climbs from 50, gets a 429 once it passes 70, and drops by half again. It homes in on the share that is left, but while it rises and falls, the average stays below that share.
+
+Under this rule, the sends per five seconds rise and fall in a sawtooth that breaks off at every 429.
+
+<AdaptiveRateDiagram lang="en" />
 
 What you gain is following what the external API can accept without knowing it. If someone else on the same account takes a bigger share or the external API lowers its limit, the rate comes down to match.
 

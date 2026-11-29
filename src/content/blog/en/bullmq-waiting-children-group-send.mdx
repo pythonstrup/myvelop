@@ -14,6 +14,8 @@ import PrematureSendDemo from "@/materials/bullmq-waiting-children-group-send/Pr
 import GroupFanInDiagram from "@/materials/bullmq-waiting-children-group-send/GroupFanInDiagram";
 import PlanFlowDiagram from "@/materials/bullmq-waiting-children-group-send/PlanFlowDiagram";
 import { CreateRaceDemo, ResendGuardDemo, RolloverRaceDemo, SendDedupeDemo } from "@/materials/bullmq-waiting-children-group-send/GroupRaceDemos";
+import FailurePropagationDiagram from "@/materials/bullmq-waiting-children-group-send/FailurePropagationDiagram";
+import StalledDoubleRunDemo from "@/materials/bullmq-waiting-children-group-send/StalledDoubleRunDemo";
 
 ## Introduction
 
@@ -270,6 +272,10 @@ What happens when a chunk fails even after using up its retries? By default, a c
 - <strong>`ignoreDependencyOnFailure` on `group.send`</strong> — even if one generation fails, the report job waits for the remaining generations and then runs. Failed generations are read with `getIgnoredChildrenFailures()` and written into the report.
 - <strong>`failParentOnFailure` on `group.create` and `batch.plan`</strong> — if a group cannot be created or the targets cannot be read, the whole batch is surfaced as failed. Generations already attached go out as they are, and the rest do not go out.
 
+Let's follow how far up the tree the failure travels when one chunk in generation 2 fails after using up its retries.
+
+<FailurePropagationDiagram lang="en" />
+
 <details>
 <summary>Options for handling the parent when a child fails</summary>
 
@@ -313,6 +319,10 @@ So the send's "once" is kept by two layers of run-time checks. The first is the 
 ### Double runs from a stalled worker
 
 The last one is stalled jobs. A BullMQ worker holds a lock on the job it is processing and renews it periodically. By default the lock lasts 30 seconds (`lockDuration`) and is renewed every half of that, and every 30 seconds (`stalledInterval`) the worker looks for jobs whose locks have lapsed. If the event loop is blocked for a long time or the process freezes and the lock is not renewed, at the next check the job is judged stalled and another worker processes it again. If the original worker was still alive, the same job runs twice at once. By default a job can be revived from stalled once (`maxStalledCount`), and past that it fails.
+
+Here, in six steps, is how worker B takes over the same `group.send` after worker A's lock lapses, until both workers have triggered the send.
+
+<StalledDoubleRunDemo client:visible lang="en" />
 
 If `group.send` runs twice at once, the send marker is no use either. Both can see that there is no marker and go in. This gap between check and action does not close however many Redis-side devices you layer. The last line of defense is a property of the assumed API: "a group that has already been triggered is not triggered again." With this property, the group id itself becomes the idempotency key, and the marker and the status query become devices that cut unnecessary calls. It is the same conclusion as the end-to-end argument, that "exactly once" is completed by a check at the ends rather than by devices in the middle. If you build this design on a real API, <strong>confirm this property first, through the docs or by measurement.</strong> Without such a property, whichever design you pick leaves a gap for a double send.
 

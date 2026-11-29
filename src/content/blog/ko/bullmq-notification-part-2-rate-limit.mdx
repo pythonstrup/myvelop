@@ -11,6 +11,8 @@ socialImage: "../../../assets/blog/bullmq-notification-part-2-rate-limit/og.png"
 
 import WindowEdgeDiagram from "@/materials/bullmq-notification-part-2-rate-limit/WindowEdgeDiagram";
 import SlidingLogDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SlidingLogDiagram";
+import TokenBucketDemo from "@/materials/bullmq-notification-part-2-rate-limit/TokenBucketDemo";
+import AdaptiveRateDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AdaptiveRateDiagram";
 import BackoffLanesDiagram from "@/materials/bullmq-notification-part-2-rate-limit/BackoffLanesDiagram";
 import SharedAccountDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SharedAccountDiagram";
 
@@ -115,6 +117,10 @@ limiter는 그대로 두고 칸만 줄인다. 5초 100건을 1초 20건으로 �
 -   1초에 20개씩 채우면 5초 동안 100개가 차므로 버킷에 미리 모아 둘 여유가 없다.
 -   1초에 18개씩 채우고 버킷을 10개로 두면 합이 100이다. 몰린 요청 10건을 바로 보내는 대신 5초에 90건까지만 보낸다.
 
+두 설정으로 쉬다가 몰린 요청을 보낼 때 버킷에 든 토큰과 지난 5초 동안 보낸 건수를 따라가 보자.
+
+<TokenBucketDemo client:visible />
+
 버킷을 키울수록 평균을 깎아야 한다. 외부 API의 한도가 처음부터 "초당 20건, 순간 최대 30건"처럼 버킷 모양으로 적혀 있다면 그 숫자를 그대로 옮기면 되므로 이 방식이 가장 잘 맞는다.
 
 저장하는 것은 남은 토큰 수와 마지막으로 채운 시각 둘이다.
@@ -194,6 +200,10 @@ Nginx의 `limit_req`는 leaky bucket 방식으로 요청을 제한한다. redis-
 429가 오면 limiter의 속도를 줄이고, 한동안 429가 없으면 조금씩 다시 올린다. 거절이 오면 크게 줄이고 성공이 이어지면 천천히 늘리는 방식은 TCP의 혼잡 제어와 같은 생각이다. AWS SDK의 adaptive 재시도 모드가 이렇게 동작한다. 클라이언트 쪽 rate limiter가 스로틀링 응답을 보고 보내는 속도를 조절하고, 재시도뿐 아니라 첫 요청까지 늦춘다.
 
 5초 100건으로 보내다 429를 받으면 절반으로 낮추고, 429 없이 5초가 지날 때마다 5건씩 올린다고 해 보자. 같은 계정을 다른 곳에서 5초에 30건씩 쓰고 있다면 우리 몫은 70건이다. 속도는 50건에서 오르다 70건을 넘기면 429를 받고 다시 절반으로 내려간다. 남은 몫을 찾아가지만 오르내리는 동안 평균은 그 몫보다 낮다.
+
+이 규칙대로라면 5초마다 보내는 건수는 429를 받을 때마다 꺾이는 톱니 모양으로 오르내린다.
+
+<AdaptiveRateDiagram />
 
 얻는 것은 외부 API가 받아 줄 수 있는 양을 몰라도 따라간다는 점이다. 같은 계정을 쓰는 다른 곳이 몫을 늘리거나 외부 API가 한도를 낮춰도 속도가 맞춰 줄어든다.
 

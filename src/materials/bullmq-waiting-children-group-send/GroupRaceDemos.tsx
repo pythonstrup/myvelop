@@ -467,6 +467,7 @@ const RESEND_LABELS = {
 		],
 		wsub: ["sendGroup 호출", "GET done", "GET group", "마커 기록"],
 		worker: "워커 (send job 재시도)",
+		workerShort: "워커 (재시도)",
 		panels: ["Redis · 발송 마커", "발송 API"],
 		empty: "(비어 있음)",
 		count: "10,000건",
@@ -482,6 +483,7 @@ const RESEND_LABELS = {
 		],
 		wsub: ["calling sendGroup", "GET done", "GET group", "writing marker"],
 		worker: "worker (send job retry)",
+		workerShort: "retry worker",
 		panels: ["Redis · send marker", "sending API"],
 		empty: "(empty)",
 		count: "10,000",
@@ -515,13 +517,14 @@ function makeResendScene(lang: Lang) {
 
 		drawPanelBox(ctx, B.r, L.panels[0], c, dark);
 		drawPanelBox(ctx, B.s, L.panels[1], c, dark);
-		drawWorkerBox(ctx, B.w1, L.worker, L.wsub[act], c.blue, c);
+		// 좁은 화면에서는 긴 워커 이름이 상자 밖으로 나가고, 건수가 상태 칩에 가려진다.
+		drawWorkerBox(ctx, B.w1, workerW < 140 ? L.workerShort : L.worker, L.wsub[act], c.blue, c);
 
 		if (act === 3 && p > 0.42) drawRedisRow(ctx, B.r, 0, "done", "sent", c);
 		else drawRedisEmpty(ctx, B.r, L.empty, c);
 
 		const sending = act > 0 || p > 0.36;
-		drawGroupCard(ctx, B.s, 0, "G-1", L.count, sending ? "SENDING" : "PENDING", c, { sent: sending });
+		drawGroupCard(ctx, B.s, 0, "G-1", rightW >= 160 ? L.count : "", sending ? "SENDING" : "PENDING", c, { sent: sending });
 
 		drawMsgs(ctx, MSGS, B, act, p, c, dark);
 		drawCaptions(ctx, w, L.captions[act], c);

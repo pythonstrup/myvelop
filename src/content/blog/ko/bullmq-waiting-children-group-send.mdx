@@ -14,6 +14,8 @@ import PrematureSendDemo from "@/materials/bullmq-waiting-children-group-send/Pr
 import GroupFanInDiagram from "@/materials/bullmq-waiting-children-group-send/GroupFanInDiagram";
 import PlanFlowDiagram from "@/materials/bullmq-waiting-children-group-send/PlanFlowDiagram";
 import { CreateRaceDemo, ResendGuardDemo, RolloverRaceDemo, SendDedupeDemo } from "@/materials/bullmq-waiting-children-group-send/GroupRaceDemos";
+import FailurePropagationDiagram from "@/materials/bullmq-waiting-children-group-send/FailurePropagationDiagram";
+import StalledDoubleRunDemo from "@/materials/bullmq-waiting-children-group-send/StalledDoubleRunDemo";
 
 ## 들어가며
 
@@ -270,6 +272,10 @@ await flows.add({
 - <strong>`group.send`에는 `ignoreDependencyOnFailure`</strong> — 한 세대가 실패해도 리포트 job은 나머지 세대를 기다렸다가 실행된다. 실패한 세대는 `getIgnoredChildrenFailures()`로 읽어 리포트에 적는다.
 - <strong>`group.create`와 `batch.plan`에는 `failParentOnFailure`</strong> — 그룹을 만들지 못하거나 대상을 읽지 못하면 묶음 전체를 실패로 드러낸다. 이미 붙은 세대는 그대로 나가고, 나머지 세대는 나가지 않는다.
 
+2세대의 청크 하나가 재시도를 다 쓰고 실패했을 때, 그 실패가 트리의 어디까지 올라가는지 따라가 보자.
+
+<FailurePropagationDiagram />
+
 <details>
 <summary>자식이 실패했을 때 부모를 다루는 옵션</summary>
 
@@ -313,6 +319,10 @@ Redis에 따로 두던 상태도 대부분 사라진다. 그룹 id, 담기 기�
 ### 멈춘 워커의 이중 실행
 
 마지막은 stalled다. BullMQ 워커는 처리 중인 job에 잠금을 걸고 주기적으로 갱신한다. 기본값으로 잠금은 30초(`lockDuration`)이고 그 절반마다 갱신하며, 30초마다(`stalledInterval`) 잠금이 풀린 job을 찾는다. 이벤트 루프가 오래 막히거나 프로세스가 멈춰 잠금을 갱신하지 못하면, 다음 점검에서 그 job은 stalled로 판정되어 다른 워커가 다시 처리한다. 원래 워커가 아직 살아 있었다면 같은 job이 동시에 두 번 돈다. stalled에서 되살아나는 횟수는 기본값으로 한 번(`maxStalledCount`)이고, 넘으면 job은 실패한다.
+
+워커 A의 잠금이 풀린 사이 워커 B가 같은 `group.send`를 넘겨받아, 두 워커가 모두 발송을 트리거하기까지를 여섯 단계로 나눠 보았다.
+
+<StalledDoubleRunDemo client:visible />
 
 `group.send`가 동시에 두 번 돌면 발송 마커도 소용이 없다. 둘 다 마커가 없는 것을 보고 들어갈 수 있다. 확인과 실행 사이의 이 틈은 Redis 쪽 장치를 아무리 겹쳐도 닫히지 않는다. 마지막 방어선은 가정한 API의 성질, "이미 트리거된 그룹은 다시 트리거되지 않는다"다. 이 성질이 있으면 그룹 id가 곧 멱등 키가 되고, 마커와 상태 조회는 쓸데없는 호출을 줄이는 장치가 된다. "정확히 한 번"은 중간의 장치가 아니라 끝단의 확인으로 완성된다는 end-to-end argument와 같은 결론이다. 실제 API로 이 설계를 만든다면 <strong>이 성질부터 문서나 실측으로 확인해야 한다.</strong> 그런 성질이 없다면 어느 설계를 골라도 두 번 나갈 틈이 남는다.
 

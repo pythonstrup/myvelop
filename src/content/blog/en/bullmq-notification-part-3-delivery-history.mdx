@@ -8,6 +8,10 @@ series: "Designing a Notification Server"
 seriesOrder: 3
 socialImage: "../../../assets/blog/bullmq-notification-part-3-delivery-history/og.png"
 ---
+
+import CoupledHistoryDemo from "@/materials/bullmq-notification-part-3-delivery-history/CoupledHistoryDemo";
+import SerialFanoutDemo from "@/materials/bullmq-notification-part-3-delivery-history/SerialFanoutDemo";
+
 ## Introduction
 
 [Part 1](/blog/notification-server-part-1-delegating-delivery) and [Part 2](/blog/bullmq-notification-part-2-rate-limit) were about how to get sends out. Part 3 is about what comes after they are sent.
@@ -69,6 +73,10 @@ Sending a notification and monitoring outcomes through history are different con
 <strong>Tie them together and you gain completeness.</strong> Write the history within the same flow and finish the send only after confirming the write succeeded, and the state "sent successfully but no history" cannot arise at all. In exchange, a by-product's failure spreads into the main function. If the history store dies, sending stops too, and AlimTalk messages stop going out because the analysis platform got slow.
 
 <strong>Cut them apart and you get the opposite.</strong> The worker only publishes the send result as an event and does not wait for storage to succeed. If publishing fails, sends keep going out, and the failed event is retried outside the send flow. If even the retries fail, a window remains where the send happened but the event is missing. Results that got a response can be backfilled from the external API's console, but thrown calls have no history even on the other side, so not even that works. Cutting with events brings something along too. The responsibility of reshaping data into the storage's schema also leaves the sending code.
+
+Here are the two side by side, showing how the send count and the history count behave when the history store goes down for a while.
+
+<CoupledHistoryDemo client:visible lang="en" />
 
 Tying them fits when writing history is a precondition of sending. If the communication falls under a regulation where "no record of sending means it was not sent," you tie them and gain completeness. Cutting them fits when history exists for after-the-fact analysis and CS, so rare record loss is acceptable.
 
@@ -158,18 +166,15 @@ Four options, one yardstick. On top of the conditions above, I add three things 
 
 ### 1. A relational database
 
-<pre class="mermaid">
-
-flowchart LR
+<pre class="mermaid">{`flowchart LR
     accTitle: A dedicated relational DB for history
     accDescr: The worker writes a message row with REQUESTED status right before calling the external API, then adds the closing status and the external API identifiers after the response. Analytics requires moving the data again into the analysis platform through a separate pipeline.
-    W["Worker"] --&gt;|"before the call"| M[("message<br/>status: REQUESTED")]
-    W --&gt;|"after the response"| S[("status: ACCEPTED · FAILED · ERROR<br/>external API groupId · messageId")]
-    M --&gt; SQL["SQL queries<br/>CS · ops"]
-    S --&gt; SQL
-    SQL -. "re-load for analytics" .-&gt; AP["Analysis platform"]
-
-</pre>
+    W["Worker"] -->|"before the call"| M[("message<br/>status: REQUESTED")]
+    W -->|"after the response"| S[("status: ACCEPTED · FAILED · ERROR<br/>external API groupId · messageId")]
+    M --> SQL["SQL queries<br/>CS · ops"]
+    S --> SQL
+    SQL -. "re-load for analytics" .-> AP["Analysis platform"]
+`}</pre>
 
 By the previous section's decisions, this option starts at a disadvantage. There is still a reason to examine it in detail as the first candidate. It is <strong>the only candidate that lets design decisions 1 and 2 be answered the other way</strong>. The other three do not offer that choice. So what to look at here is whether it pays enough to take those decisions back.
 
@@ -256,6 +261,10 @@ This option fits when consumers are mostly after-the-fact analysis that can acce
 The worker publishes to SNS, and SNS splits it between the archive path and the analysis path. Being cut from sending is the same as in the previous option, and on top of that comes a new property: <strong>the two paths are independent</strong>. An S3 outage does not block analysis-platform loading, and freshness drops to seconds.
 
 What it gives up is consistency. If only one side fails, S3 and the analysis platform stay divergent, and someone has to run a backfill script. What was "falls behind, then catches up" in the serial option becomes "stays divergent" here. There is one more resource to manage, and the cost grows by SNS publishing and delivery. SNS messages are capped at 256KB by default, so logic to split bulk-send events is needed too. Since September 2026 you can raise a topic's `MaximumMessageSize` to send up to 1MiB, but such a topic accepts only SQS, Firehose, and Lambda subscriptions.
+
+Follow how the counts in S3 and the analysis platform move in each design when one stretch stalls for a while and then recovers.
+
+<SerialFanoutDemo client:visible lang="en" />
 
 This option fits when failure rates must show up on a real-time dashboard, or anomalies must be caught within seconds. <strong>In the end it is a question of buying freshness or buying completeness.</strong> If the consumers are all after-the-fact analysis, there is little reason to pay with consistency and manual backfills to get second-level freshness.
 
