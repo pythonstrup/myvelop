@@ -119,7 +119,7 @@ There is one more. The text you give a model to tell it what to do is called a <
 
 Anthropic's computer use docs also warn that prompts in web pages or images can override the user's prompt. In December 2025, OpenAI wrote in a [post](https://openai.com/index/hardening-atlas-against-prompt-injection/) on the security of its browser agent that prompt injection, like scams and social engineering on the web, is unlikely to ever be fully "solved." Agent-facing functions do not make this problem go away either, because prompts can be hidden in the data a function returns.
 
-The three limits above all come from agents using web screens built for people. So how do we fix them?
+The three limits in the list (slow and costly, fragile, and anonymous) all come from agents using web screens built for people. So how do we fix them?
 
 ## Handing over content — llms.txt and NLWeb
 
@@ -250,6 +250,9 @@ For air.example's airline agent, the card could look like this.
   "name": "air.example booking agent",
   "description": "Finds and books domestic flights",
   "version": "1.0.0",
+  "capabilities": { "streaming": false },
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["application/json"],
   "supportedInterfaces": [
     { "url": "https://air.example/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
   ],

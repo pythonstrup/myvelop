@@ -119,7 +119,7 @@ import PaymentDiagram from "@/materials/agentic-web/PaymentDiagram";
 
 Anthropic도 computer use 문서에서 웹 페이지나 이미지에 담긴 프롬프트가 사용자의 프롬프트를 덮어쓸 수 있다고 경고한다. OpenAI는 2025년 12월 자사 브라우저 에이전트의 보안을 다룬 [글](https://openai.com/index/hardening-atlas-against-prompt-injection/)에서 프롬프트 인젝션이 웹의 사기나 사회공학처럼 완전히 "해결"되기는 어렵다고 썼다. 에이전트용 기능을 쓴다고 이 문제가 사라지지도 않는다. 기능이 돌려준 데이터 안에도 프롬프트를 숨길 수 있기 때문이다.
 
-앞에서 본 세 가지 한계는 모두 에이전트가 사람을 위해 만든 웹 화면을 사용하느라 생긴 것이다. 그럼 이 문제를 해결할 방법은 무엇일까?
+느리고 비싸고, 잘 깨지고, 사이트가 누가 왔는지 모른다는 세 가지 한계는 모두 에이전트가 사람을 위해 만든 웹 화면을 사용하느라 생긴 것이다. 그럼 이 문제를 해결할 방법은 무엇일까?
 
 ## 사이트 내용을 건네는 방법 — llms.txt와 NLWeb
 
@@ -250,6 +250,9 @@ air.example의 항공사 에이전트라면 카드는 이런 모양이다.
   "name": "air.example 예약 에이전트",
   "description": "국내선 항공편을 찾고 예약한다",
   "version": "1.0.0",
+  "capabilities": { "streaming": false },
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["application/json"],
   "supportedInterfaces": [
     { "url": "https://air.example/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0" }
   ],
