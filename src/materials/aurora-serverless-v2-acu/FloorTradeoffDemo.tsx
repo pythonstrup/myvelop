@@ -1,4 +1,4 @@
-import { legend, stepOf } from "@/materials/aurora-serverless-v2-acu/scaling";
+import { legend, scenesByLang, stepOf } from "@/materials/aurora-serverless-v2-acu/scaling";
 import { CanvasFigure, caption, pill, seg } from "@/materials/aws-vpc-subnet-eni/canvas";
 import { FONT, palette } from "@/materials/shared";
 
@@ -14,8 +14,41 @@ const IDLE = 0.3;
 const NEED = 12;
 const Y_MAX = 14;
 const LANE_H = 84;
-const ARIA =
-	"최소만 다르게 둔 인스턴스 두 개를 위아래로 견주는 애니메이션. 위는 최소 0.5 ACU, 아래는 최소 4 ACU다. 한가할 때는 둘 다 바닥에 머물러, 위는 0.5 ACU, 아래는 4 ACU만큼 요금이 나간다. 일이 몰려 12 ACU가 필요해지면 둘 다 조금씩 늘어난다. 바닥이 높은 아래쪽은 한 번에 크게 늘어 먼저 따라잡고, 바닥이 낮은 위쪽은 조금씩 늘어 오래 걸린다. 그래서 위쪽의 모자란 용량이 더 넓게 칠해진다.";
+const LABELS = {
+	ko: {
+		aria: "최소만 다르게 둔 인스턴스 두 개를 위아래로 견주는 애니메이션. 위는 최소 0.5 ACU, 아래는 최소 4 ACU다. 한가할 때는 둘 다 바닥에 머물러, 위는 0.5 ACU, 아래는 4 ACU만큼 요금이 나간다. 일이 몰려 12 ACU가 필요해지면 둘 다 조금씩 늘어난다. 바닥이 높은 아래쪽은 한 번에 크게 늘어 먼저 따라잡고, 바닥이 낮은 위쪽은 조금씩 늘어 오래 걸린다. 그래서 위쪽의 모자란 용량이 더 넓게 칠해진다.",
+		steps: [
+			"① 한가할 때는 바닥만큼 요금이 나간다",
+			"② 바빠지면 바닥이 높은 쪽이 먼저 따라잡는다",
+			"③ 최솟값은 한가할 때의 요금과 바빠졌을 때의 속도를 맞바꾼다",
+		],
+		capacity: "용량(ACU)",
+		needed: "필요한 용량",
+		shortfall: "모자란 용량",
+		floor: (v: number) => `최소 ${v} ACU`,
+		usual: (v: number) => `평소 ${v} ACU`,
+		slow: "따라잡는 데 오래 걸린다",
+		fast: "금방 따라잡는다",
+	},
+	en: {
+		aria: "An animation comparing two instances, one above the other, that differ only in their minimum. The top one has a minimum of 0.5 ACUs, the bottom one 4 ACUs. While idle, both stay at their floor, so the top one bills for 0.5 ACUs and the bottom one for 4 ACUs. When work arrives and 12 ACUs are needed, both grow bit by bit. The bottom one, with the higher floor, grows in bigger increments and catches up first; the top one, with the lower floor, grows in small increments and takes longer. So the top one's shortfall is painted over a wider area.",
+		steps: [
+			"① While idle, you pay for the floor",
+			"② When work arrives, the higher floor catches up first",
+			"③ The minimum trades idle cost against speed when busy",
+		],
+		capacity: "Capacity (ACU)",
+		needed: "Needed capacity",
+		shortfall: "Shortfall",
+		floor: (v: number) => `Min ${v} ACU`,
+		usual: (v: number) => `Idle ${v} ACU`,
+		slow: "Slow to catch up",
+		fast: "Catches up quickly",
+	},
+} as const;
+
+type Lang = keyof typeof LABELS;
+type Labels = (typeof LABELS)[Lang];
 
 const demandAt = (i: number) => (i < JUMP_AT ? IDLE : NEED);
 
@@ -35,13 +68,13 @@ function simulate(floor: number) {
 
 const LANES = [simulate(0.5), simulate(4)];
 
-function captionAt(upto: number) {
-	if (upto < JUMP_AT) return "① 한가할 때는 바닥만큼 요금이 나간다";
-	if (upto < LANES[0].caughtAt) return "② 바빠지면 바닥이 높은 쪽이 먼저 따라잡는다";
-	return "③ 최솟값은 한가할 때의 요금과 바빠졌을 때의 속도를 맞바꾼다";
+function captionAt(upto: number, L: Labels) {
+	if (upto < JUMP_AT) return L.steps[0];
+	if (upto < LANES[0].caughtAt) return L.steps[1];
+	return L.steps[2];
 }
 
-function lane(ctx: CanvasRenderingContext2D, dark: boolean, w: number, top: number, L: (typeof LANES)[number], upto: number) {
+function lane(ctx: CanvasRenderingContext2D, dark: boolean, w: number, top: number, L: (typeof LANES)[number], upto: number, T: Labels) {
 	const c = palette(dark);
 	const left = 14;
 	const right = w - 14;
@@ -53,7 +86,7 @@ function lane(ctx: CanvasRenderingContext2D, dark: boolean, w: number, top: numb
 	ctx.fillStyle = c.text;
 	ctx.textAlign = "left";
 	ctx.textBaseline = "alphabetic";
-	ctx.fillText(`최소 ${L.floor} ACU`, left, top - 8);
+	ctx.fillText(T.floor(L.floor), left, top - 8);
 
 	ctx.strokeStyle = c.line;
 	ctx.lineWidth = 1;
@@ -87,7 +120,7 @@ function lane(ctx: CanvasRenderingContext2D, dark: boolean, w: number, top: numb
 	line(demandAt, c.amber, 1.5);
 	line((i) => L.cap[i], c.blue, 2.5);
 
-	if (upto >= JUMP_AT) pill(ctx, w, x(JUMP_AT / 2), y(L.floor) - 14, `평소 ${L.floor} ACU`, c.blue, c.blueFill);
+	if (upto >= JUMP_AT) pill(ctx, w, x(JUMP_AT / 2), y(L.floor) - 14, T.usual(L.floor), c.blue, c.blueFill);
 
 	// 따라잡는 데 걸린 시간
 	if (upto >= L.caughtAt) {
@@ -105,24 +138,26 @@ function lane(ctx: CanvasRenderingContext2D, dark: boolean, w: number, top: numb
 		ctx.fillStyle = c.red;
 		ctx.textAlign = "left";
 		ctx.textBaseline = "top";
-		ctx.fillText(L.floor < 1 ? "따라잡는 데 오래 걸린다" : "금방 따라잡는다", a, bottom + 14);
+		ctx.fillText(L.floor < 1 ? T.slow : T.fast, a, bottom + 14);
 	}
 }
 
-function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean) {
+function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean, T: Labels) {
 	const c = palette(dark);
 	const upto = Math.max(1, Math.round(seg(t, 0, DRAW_MS) * (N - 1)));
 
-	let lx = legend(ctx, 14, 14, c.blue, c.text, "용량(ACU)");
-	lx = legend(ctx, lx, 14, c.amber, c.text, "필요한 용량");
-	legend(ctx, lx, 14, c.redFill, c.text, "모자란 용량", true);
+	let lx = legend(ctx, 14, 14, c.blue, c.text, T.capacity);
+	lx = legend(ctx, lx, 14, c.amber, c.text, T.needed);
+	legend(ctx, lx, 14, c.redFill, c.text, T.shortfall, true);
 
-	lane(ctx, dark, w, 58, LANES[0], upto);
-	lane(ctx, dark, w, 202, LANES[1], upto);
+	lane(ctx, dark, w, 58, LANES[0], upto, T);
+	lane(ctx, dark, w, 202, LANES[1], upto, T);
 
-	caption(ctx, c, captionAt(upto), w, HEIGHT - 24);
+	caption(ctx, c, captionAt(upto, T), w, HEIGHT - 24);
 }
 
-export default function FloorTradeoffDemo() {
-	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={scene} label={ARIA} />;
+const SCENES = scenesByLang(LABELS, scene);
+
+export default function FloorTradeoffDemo({ lang = "ko" }: { lang?: Lang }) {
+	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={SCENES[lang]} label={LABELS[lang].aria} />;
 }
