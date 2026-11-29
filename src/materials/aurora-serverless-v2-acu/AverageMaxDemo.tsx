@@ -1,3 +1,4 @@
+import { scenesByLang } from "@/materials/aurora-serverless-v2-acu/scaling";
 import { CanvasFigure, caption, pill, seg } from "@/materials/aws-vpc-subnet-eni/canvas";
 import { FONT, palette } from "@/materials/shared";
 
@@ -12,19 +13,48 @@ const SPIKE_FROM = 25;
 const SPIKE_TO = 35;
 const valueAt = (s: number) => (s >= SPIKE_FROM && s < SPIKE_TO ? 20 : 4);
 const AVG = (4 * 50 + 20 * 10) / 60;
-const ARIA =
-	"1분 동안 1초마다 잰 용량을 그리는 애니메이션. 50초는 4 ACU에 머물고 25초부터 10초 동안만 20 ACU로 튄다. 다 그리고 나면 이 1분의 Average인 약 6.7 ACU 선과 Maximum인 20 ACU 선이 차례로 나타난다.";
+const LABELS = {
+	ko: {
+		aria: "1분 동안 1초마다 잰 용량을 그리는 애니메이션. 50초는 4 ACU에 머물고 25초부터 10초 동안만 20 ACU로 튄다. 다 그리고 나면 이 1분의 Average인 약 6.7 ACU 선과 Maximum인 20 ACU 선이 차례로 나타난다.",
+		steps: [
+			"① 1초마다 잰 용량이 1분 동안 쌓인다",
+			"② 10초짜리 봉우리가 지나간다",
+			"③ Average는 1분의 평균이라 약 6.7 ACU다",
+			"④ Maximum은 가장 높았던 값이라 20 ACU다",
+		],
+		bracket: "이 1분 전체가 CloudWatch에 값 하나로 남는다",
+		sec: (s: number) => `${s}초`,
+		avg: "Average 약 6.7",
+		max: "Maximum 20",
+	},
+	en: {
+		aria: "An animation that draws capacity measured every second for one minute. It stays at 4 ACUs for 50 seconds and jumps to 20 ACUs for only 10 seconds, starting at second 25. Once the minute is drawn, a line for that minute's Average, about 6.7 ACUs, and a line for its Maximum, 20 ACUs, appear in turn.",
+		steps: [
+			"① Per-second capacity piles up over a minute",
+			"② A 10-second peak passes",
+			"③ Average is the minute's mean, about 6.7 ACU",
+			"④ Maximum is the highest value, 20 ACU",
+		],
+		bracket: "This whole minute becomes one value in CloudWatch",
+		sec: (s: number) => `${s}s`,
+		avg: "Average ≈ 6.7",
+		max: "Maximum 20",
+	},
+} as const;
 
-function captionAt(t: number, sec: number) {
+type Lang = keyof typeof LABELS;
+type Labels = (typeof LABELS)[Lang];
+
+function captionAt(t: number, sec: number, T: Labels) {
 	if (t < SWEEP) {
-		if (sec >= SPIKE_FROM && sec < SPIKE_TO + 4) return "② 10초짜리 봉우리가 지나간다";
-		return "① 1초마다 잰 용량이 1분 동안 쌓인다";
+		if (sec >= SPIKE_FROM && sec < SPIKE_TO + 4) return T.steps[1];
+		return T.steps[0];
 	}
-	if (t < MAX_AT) return "③ Average는 1분의 평균이라 약 6.7 ACU다";
-	return "④ Maximum은 가장 높았던 값이라 20 ACU다";
+	if (t < MAX_AT) return T.steps[2];
+	return T.steps[3];
 }
 
-function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean) {
+function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean, T: Labels) {
 	const c = palette(dark);
 	const left = 14;
 	const right = w - 14;
@@ -47,7 +77,7 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	ctx.fillStyle = c.sub;
 	ctx.textAlign = "center";
 	ctx.textBaseline = "middle";
-	ctx.fillText("이 1분 전체가 CloudWatch에 값 하나로 남는다", w / 2, 12);
+	ctx.fillText(T.bracket, w / 2, 12);
 
 	// 바닥과 눈금
 	ctx.strokeStyle = c.line;
@@ -60,7 +90,7 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	ctx.textBaseline = "top";
 	for (const s of [0, 30, 60]) {
 		ctx.textAlign = s === 0 ? "left" : s === 60 ? "right" : "center";
-		ctx.fillText(`${s}초`, x(s), bottom + 6);
+		ctx.fillText(T.sec(s), x(s), bottom + 6);
 	}
 
 	// 1초마다 잰 값. 지나간 만큼만 그린다.
@@ -99,12 +129,14 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	const maxAlpha = seg(t, MAX_AT, MAX_AT + 600);
 	guide(AVG, c.green, avgAlpha);
 	guide(20, c.red, maxAlpha);
-	pill(ctx, w, right - 62, y(AVG) - 13, "Average 약 6.7", c.green, c.greenFill, avgAlpha);
-	pill(ctx, w, right - 62, y(20) - 13, "Maximum 20", c.red, c.redFill, maxAlpha);
+	pill(ctx, w, right - 62, y(AVG) - 13, T.avg, c.green, c.greenFill, avgAlpha);
+	pill(ctx, w, right - 62, y(20) - 13, T.max, c.red, c.redFill, maxAlpha);
 
-	caption(ctx, c, captionAt(t, sec), w, HEIGHT - 28);
+	caption(ctx, c, captionAt(t, sec, T), w, HEIGHT - 28);
 }
 
-export default function AverageMaxDemo() {
-	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={scene} label={ARIA} />;
+const SCENES = scenesByLang(LABELS, scene);
+
+export default function AverageMaxDemo({ lang = "ko" }: { lang?: Lang }) {
+	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={SCENES[lang]} label={LABELS[lang].aria} />;
 }
