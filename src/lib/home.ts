@@ -15,25 +15,36 @@ export interface HomePost {
 	date: Date;
 }
 
-export async function getHomePage(lang: Lang) {
+/** 시작 글과 주제별 연재 글을 실제 글로 바꾼다. 홈과 /llms.txt가 같은 묶음을 쓴다. */
+export async function getHomeSections(lang: Lang) {
 	const posts = await getBlogPosts(lang);
 	const bySlug = new Map(posts.map((post) => [postSlug(post), post]));
-	const copy = homeCopy[lang];
-	const base = lang === 'ko' ? '/ko' : '';
 
-	function toHomePost(slug: string): HomePost {
+	const startHere = startHereSlugs.map((slug) => {
 		const post = bySlug.get(slug);
 		if (!post) throw new Error(`Homepage references a missing ${lang} post: ${slug}`);
-		return { title: post.data.title, href: postHref(post), date: post.data.pubDate };
-	}
+		return post;
+	});
 
-	// 주제는 연재 글을 다시 나열하지 않는다. 시작 글·최근 글과 같은 제목이 겹치기 때문이다.
 	const topics = topicHubs.map((topic) => {
 		const seriesName = topic.series[lang];
 		const seriesPosts = sortSeries(posts.filter((post) => post.data.series === seriesName));
 		if (seriesPosts.length === 0) {
 			throw new Error(`Homepage topic "${topic.title.en}" has no ${lang} posts in series "${seriesName}"`);
 		}
+		return { topic, posts: seriesPosts };
+	});
+
+	return { posts, startHere, topics };
+}
+
+export async function getHomePage(lang: Lang) {
+	const { posts, startHere, topics: topicSections } = await getHomeSections(lang);
+	const copy = homeCopy[lang];
+	const base = lang === 'ko' ? '/ko' : '';
+
+	// 주제는 연재 글을 다시 나열하지 않는다. 시작 글·최근 글과 같은 제목이 겹치기 때문이다.
+	const topics = topicSections.map(({ topic, posts: seriesPosts }) => {
 		const entry =
 			topic.href && topic.hrefLabel
 				? { href: `${base}${topic.href}`, label: topic.hrefLabel[lang] }
@@ -59,7 +70,9 @@ export async function getHomePage(lang: Lang) {
 		notesHref: `${base}/notes/`,
 		aboutHref: `${base}/about/`,
 		notesFeedHref: notesFeedInfo(lang).href,
-		startHere: startHereSlugs.map((slug) => toHomePost(slug)),
+		startHere: startHere.map(
+			(post): HomePost => ({ title: post.data.title, href: postHref(post), date: post.data.pubDate }),
+		),
 		topics,
 		recentPosts: posts.slice(0, HOME_RECENT_POSTS).map((post) => ({
 			title: post.data.title,

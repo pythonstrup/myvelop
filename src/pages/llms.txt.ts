@@ -1,12 +1,26 @@
 import type { APIRoute } from 'astro';
-import { getCollection } from 'astro:content';
+import type { CollectionEntry } from 'astro:content';
 import { SITE_DESCRIPTION, SITE_DESCRIPTION_KO, SITE_TITLE } from '../consts';
+import { homeCopy, type Lang } from '../data/home';
+import { postHref } from '../lib/blog';
+import { getHomeSections } from '../lib/home';
+import { getNotesByDate, noteDescription, noteHref, notesBase, notesFeedInfo, noteTitle } from '../lib/notes';
+
+// 각 언어를 홈과 같은 순서로 묶는다. 시작 글, 주제별 연재(읽는 순서), 그 밖의 글(최신순), 노트다.
+// 노트 색인은 일부 노트만 키워드로 가리키므로, 색인 링크 뒤에 노트 전부를 최신순으로 싣는다.
+// llmstxt.org 규격은 H2 섹션만 목록의 단위로 보므로 언어도 섹션 제목에 붙인다.
+const languageLabel: Record<Lang, string> = { en: 'English', ko: '한국어' };
+const otherPostsTitle: Record<Lang, string> = { en: 'Other posts', ko: '그 밖의 글' };
+const otherPostsLead: Record<Lang, string> = {
+	en: 'Posts outside the lists above, newest first.',
+	ko: '위 목록에 없는 글을 최신순으로 모았습니다.',
+};
 
 export const GET: APIRoute = async ({ site }) => {
 	const origin = site ?? new URL('https://pythonstrup.com');
-	const posts = (await getCollection('blog')).sort(
-		(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
-	);
+	const absolute = (path: string) => new URL(path, origin).href;
+	const postLine = (post: CollectionEntry<'blog'>) =>
+		`- [${post.data.title}](${absolute(postHref(post))}): ${post.data.description}`;
 
 	const lines = [
 		`# ${SITE_TITLE}`,
@@ -16,21 +30,43 @@ export const GET: APIRoute = async ({ site }) => {
 		SITE_DESCRIPTION,
 		SITE_DESCRIPTION_KO,
 		'',
-		'Notes, separate from these posts, are indexed at /notes/ and /ko/notes/.',
+		'Each language starts with a hand-picked list for a first visit, then series in reading order, then the remaining posts newest first, then short notes.',
 		'',
 	];
 
-	for (const [lang, heading] of [
-		['en', 'English posts'],
-		['ko', 'Korean posts'],
-	] as const) {
-		lines.push(`## ${heading}`, '');
-		for (const post of posts.filter((entry) => entry.id.startsWith(`${lang}/`))) {
-			const slug = post.id.slice(lang.length + 1);
-			const path = lang === 'ko' ? `/ko/blog/${slug}/` : `/blog/${slug}/`;
-			lines.push(`- [${post.data.title}](${new URL(path, origin).href}): ${post.data.description}`);
+	function section(title: string, lead: string, items: string[]) {
+		lines.push(`## ${title}`, '', lead, '', ...items, '');
+	}
+
+	for (const lang of ['en', 'ko'] as const) {
+		const { posts, startHere, topics } = await getHomeSections(lang);
+		const label = languageLabel[lang];
+		const base = lang === 'ko' ? '/ko' : '';
+		const listed = new Set([...startHere, ...topics.flatMap((entry) => entry.posts)]);
+
+		section(`${homeCopy[lang].startTitle} (${label})`, homeCopy[lang].startLead, startHere.map(postLine));
+
+		for (const { topic, posts: seriesPosts } of topics) {
+			const guide =
+				topic.href && topic.hrefLabel ? [`- [${topic.hrefLabel[lang]}](${absolute(`${base}${topic.href}`)})`] : [];
+			section(`${topic.title[lang]} (${label})`, topic.summary[lang], [...guide, ...seriesPosts.map(postLine)]);
 		}
-		lines.push('');
+
+		section(
+			`${otherPostsTitle[lang]} (${label})`,
+			otherPostsLead[lang],
+			posts.filter((post) => !listed.has(post)).map(postLine),
+		);
+
+		const noteLines = (await getNotesByDate(lang)).map(({ note }) => {
+			const description = noteDescription(note);
+			const link = `- [${noteTitle(note)}](${absolute(noteHref(note))})`;
+			return description ? `${link}: ${description}` : link;
+		});
+		section(`${homeCopy[lang].notes} (${label})`, notesFeedInfo(lang).description, [
+			`- [${homeCopy[lang].notesIndex}](${absolute(`${notesBase(lang)}/`)})`,
+			...noteLines,
+		]);
 	}
 
 	return new Response(lines.join('\n'), {
