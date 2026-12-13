@@ -1,3 +1,4 @@
+import { scenesByLang } from "@/materials/aurora-serverless-v2-acu/scaling";
 import { CanvasFigure, caption, pill, region, seg } from "@/materials/aws-vpc-subnet-eni/canvas";
 import { FONT, lerp, palette } from "@/materials/shared";
 
@@ -16,8 +17,43 @@ const CLEAR_AT = 8400;
 const DONE_AT = 9300;
 const TRAVEL = 700;
 const SPACING = 140;
-const ARIA =
-	"DB 인스턴스를 가운데 두고, 위에 애플리케이션, 왼쪽 아래에 클러스터 저장소, 오른쪽 아래에 로컬 저장소가 있다. 상자마다 그 길을 재는 지표 이름과 그 값의 작은 그래프가 붙어 있다. 먼저 정렬할 행이 클러스터 저장소에서 인스턴스로 올라와 메모리의 정렬 작업 공간이 찬다. 공간이 다 차면 넘친 몫이 로컬 저장소로 내려가 임시 파일이 쌓이고, 그동안 TempStorageThroughput 그래프가 크게 오르며 ACU도 4에서 6으로 오른다. 이어서 임시 파일을 다시 읽어 정렬을 마치고, 결과를 애플리케이션으로 보낸 뒤 임시 파일을 지운다. 끝나고 나면 임시 파일이 오간 양은 TempStorageThroughput 그래프로 볼 수 있다.";
+const LABELS = {
+	ko: {
+		aria: "DB 인스턴스를 가운데 두고, 위에 애플리케이션, 왼쪽 아래에 클러스터 저장소, 오른쪽 아래에 로컬 저장소가 있다. 상자마다 그 길을 재는 지표 이름과 그 값의 작은 그래프가 붙어 있다. 먼저 정렬할 행이 클러스터 저장소에서 인스턴스로 올라와 메모리의 정렬 작업 공간이 찬다. 공간이 다 차면 넘친 몫이 로컬 저장소로 내려가 임시 파일이 쌓이고, 그동안 TempStorageThroughput 그래프가 크게 오르며 ACU도 4에서 6으로 오른다. 이어서 임시 파일을 다시 읽어 정렬을 마치고, 결과를 애플리케이션으로 보낸 뒤 임시 파일을 지운다. 끝나고 나면 임시 파일이 오간 양은 TempStorageThroughput 그래프로 볼 수 있다.",
+		steps: [
+			"① 정렬할 행을 읽어 와 메모리에서 정렬한다",
+			"② 메모리가 차면 넘친 몫을 임시 파일로 덜어 낸다",
+			"③ 임시 파일을 다시 읽어 가며 정렬을 마친다",
+			"④ 결과를 보내고 임시 파일은 지운다",
+			"⑤ 임시 파일이 오간 양은 TempStorage 지표로 본다",
+		],
+		app: "애플리케이션",
+		cluster: "클러스터 저장소",
+		local: "로컬 저장소",
+		instance: "DB 인스턴스",
+		sortArea: "정렬 작업 공간(메모리)",
+		full: "가득 참",
+	},
+	en: {
+		aria: "A DB instance sits in the middle, with the application above it, the cluster volume at the lower left, and local storage at the lower right. Each box carries the name of the metric that measures its path and a small graph of that value. First, rows to sort come up from the cluster volume into the instance and fill the sort work area in memory. Once the area is full, the overflow goes down to local storage and temporary files pile up; meanwhile the TempStorageThroughput graph climbs sharply and ACUs rise from 4 to 6. Next, the temporary files are read back to finish the sort, the result is sent to the application, and the temporary files are deleted. Afterward, the TempStorageThroughput graph shows how much temporary-file traffic there was.",
+		steps: [
+			"① Rows to sort are read in and sorted in memory",
+			"② When memory fills, the overflow spills to temporary files",
+			"③ The sort finishes by reading the temporary files back",
+			"④ The result is sent and the temporary files are deleted",
+			"⑤ TempStorage metrics show the temporary-file traffic",
+		],
+		app: "Application",
+		cluster: "Cluster volume",
+		local: "Local storage",
+		instance: "DB instance",
+		sortArea: "Sort work area (memory)",
+		full: "Full",
+	},
+} as const;
+
+type Lang = keyof typeof LABELS;
+type Labels = (typeof LABELS)[Lang];
 
 // 꺼졌다 켜졌다 하는 구간. a에서 켜지고 b에서 꺼진다.
 const window01 = (t: number, a: number, b: number) => Math.min(seg(t, a, a + 300), 1 - seg(t, b, b + 300));
@@ -29,12 +65,12 @@ const RATE = {
 };
 const jitter = (k: number, seed: number) => 0.5 + 0.5 * Math.sin(k * 12.9898 + seed * 78.233);
 
-function captionAt(t: number) {
-	if (t < SPILL_FROM) return "① 정렬할 행을 읽어 와 메모리에서 정렬한다";
-	if (t < READBACK_FROM) return "② 메모리가 차면 넘친 몫을 임시 파일로 덜어 낸다";
-	if (t < RESULT_FROM) return "③ 임시 파일을 다시 읽어 가며 정렬을 마친다";
-	if (t < DONE_AT) return "④ 결과를 보내고 임시 파일은 지운다";
-	return "⑤ 임시 파일이 오간 양은 TempStorage 지표로 본다";
+function captionAt(t: number, T: Labels) {
+	if (t < SPILL_FROM) return T.steps[0];
+	if (t < READBACK_FROM) return T.steps[1];
+	if (t < RESULT_FROM) return T.steps[2];
+	if (t < DONE_AT) return T.steps[3];
+	return T.steps[4];
 }
 
 type Pt = readonly [number, number];
@@ -114,7 +150,7 @@ function metricBox(ctx: CanvasRenderingContext2D, c: ReturnType<typeof palette>,
 	ctx.stroke();
 }
 
-function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean) {
+function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean, T: Labels) {
 	const c = palette(dark);
 	const cx = w / 2;
 	const appW = Math.min(260, w - 24);
@@ -157,9 +193,9 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	}
 	ctx.restore();
 
-	metricBox(ctx, c, appX, appY, appW, appH, "애플리케이션", "NetworkThroughput", RATE.app, t, c.green, c.greenFill, false);
-	metricBox(ctx, c, cluX, botY, botW, botH, "클러스터 저장소", "StorageNetworkThroughput", RATE.cluster, t, c.blue, c.blueFill, false);
-	metricBox(ctx, c, locX, botY, botW, botH, "로컬 저장소", "TempStorageThroughput", RATE.local, t, c.amber, c.amberFill, true);
+	metricBox(ctx, c, appX, appY, appW, appH, T.app, "NetworkThroughput", RATE.app, t, c.green, c.greenFill, false);
+	metricBox(ctx, c, cluX, botY, botW, botH, T.cluster, "StorageNetworkThroughput", RATE.cluster, t, c.blue, c.blueFill, false);
+	metricBox(ctx, c, locX, botY, botW, botH, T.local, "TempStorageThroughput", RATE.local, t, c.amber, c.amberFill, true);
 
 	// 로컬 저장소에 쌓인 임시 파일
 	const files = t >= SPILL_FROM + TRAVEL && t < CLEAR_AT ? Math.min(5, 1 + Math.floor((Math.min(t, READBACK_FROM) - SPILL_FROM - TRAVEL) / 500)) : 0;
@@ -181,14 +217,14 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	}
 
 	// DB 인스턴스와 정렬 작업 공간
-	region(ctx, c, instX, instY, instW, instH, "DB 인스턴스", { stroke: c.blue });
+	region(ctx, c, instX, instY, instW, instH, T.instance, { stroke: c.blue });
 	const acu = 4 + Math.round(RATE.local(t) * 4) / 2;
 	pill(ctx, w, instX + instW - 38, instY + 14, `${acu} ACU`, c.blue, c.blueFill);
 	ctx.font = `500 10.5px ${FONT}`;
 	ctx.fillStyle = c.sub;
 	ctx.textAlign = "center";
 	ctx.textBaseline = "middle";
-	ctx.fillText("정렬 작업 공간(메모리)", cx, instY + 36);
+	ctx.fillText(T.sortArea, cx, instY + 36);
 	const slot = Math.min(20, (instW - 40) / SLOTS - 4);
 	const sx = cx - (SLOTS * (slot + 4) - 4) / 2;
 	const full = t >= SPILL_FROM && t < CLEAR_AT;
@@ -205,7 +241,7 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	if (full && t < RESULT_FROM) {
 		ctx.font = `600 10.5px ${FONT}`;
 		ctx.fillStyle = c.amber;
-		ctx.fillText("가득 참", cx, instY + 50 + slot + 12);
+		ctx.fillText(T.full, cx, instY + 50 + slot + 12);
 	}
 
 	// 길마다 오가는 것
@@ -214,9 +250,11 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	stream(ctx, locPath[1], locPath[0], t, (te) => te >= READBACK_FROM && te < RESULT_FROM, c.amber, 3);
 	stream(ctx, appPath[0], appPath[1], t, (te, k) => te >= RESULT_FROM && te < DONE_AT - 300 && k % 3 === 0, c.green, 4);
 
-	caption(ctx, c, captionAt(t), w, HEIGHT - 22);
+	caption(ctx, c, captionAt(t, T), w, HEIGHT - 22);
 }
 
-export default function TempSpillDemo() {
-	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={scene} label={ARIA} />;
+const SCENES = scenesByLang(LABELS, scene);
+
+export default function TempSpillDemo({ lang = "ko" }: { lang?: Lang }) {
+	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={SCENES[lang]} label={LABELS[lang].aria} />;
 }

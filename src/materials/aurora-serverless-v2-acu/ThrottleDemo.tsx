@@ -1,3 +1,4 @@
+import { scenesByLang } from "@/materials/aurora-serverless-v2-acu/scaling";
 import { CanvasFigure, caption, pill, seg } from "@/materials/aws-vpc-subnet-eni/canvas";
 import { FONT, palette } from "@/materials/shared";
 
@@ -11,8 +12,39 @@ const MAX = 20;
 const LIMIT = 10; // 최대의 50%라고 가정한 문턱
 const Y_MAX = 22;
 const STEPS = { write: 8, rest: 3, pause: 10 } as const;
-const ARIA =
-	"가로축은 시간, 세로축은 writer의 ACU인 그래프 애니메이션. 최대는 20 ACU, 배치의 문턱은 그 절반인 10 ACU이고, 문턱과 최대 사이는 사용자가 화면을 열 때 서비스가 보내는 쿼리를 위해 비워 둔 여유로 칠해져 있다. 배치는 묶음을 쓰고 짧게 쉬기를 되풀이한다. 묶음 사이에 1분 전의 ACU를 읽어 문턱을 넘었으면 멈추고, 값이 내려오면 이어 쓴다. 읽는 값이 늦어서 ACU는 문턱을 조금 넘었다가 내려오지만 최대에는 닿지 않는다. 아래 띠는 배치가 쓰는 때, 쉬는 때, 멈춘 때를 색으로 나눠 보여준다.";
+const LABELS = {
+	ko: {
+		aria: "가로축은 시간, 세로축은 writer의 ACU인 그래프 애니메이션. 최대는 20 ACU, 배치의 문턱은 그 절반인 10 ACU이고, 문턱과 최대 사이는 사용자가 화면을 열 때 서비스가 보내는 쿼리를 위해 비워 둔 여유로 칠해져 있다. 배치는 묶음을 쓰고 짧게 쉬기를 되풀이한다. 묶음 사이에 1분 전의 ACU를 읽어 문턱을 넘었으면 멈추고, 값이 내려오면 이어 쓴다. 읽는 값이 늦어서 ACU는 문턱을 조금 넘었다가 내려오지만 최대에는 닿지 않는다. 아래 띠는 배치가 쓰는 때, 쉬는 때, 멈춘 때를 색으로 나눠 보여준다.",
+		steps: [
+			"① 묶음을 쓰고 짧게 쉰다",
+			"② 읽은 값이 문턱을 넘었으면 멈춘다",
+			"③ 내려오면 저장해 둔 위치부터 이어 쓴다",
+			"④ 문턱 위는 서비스 요청이 쓸 여유로 비워 둔다",
+		],
+		headroom: "서비스 요청이 쓸 여유",
+		max: "최대 20 ACU",
+		limit: "배치 문턱 50%",
+		lagged: "읽는 값(1분 전)",
+		modes: { write: "묶음 쓰기", rest: "짧은 쉼", pause: "멈춤" },
+	},
+	en: {
+		aria: "An animated graph with time on the horizontal axis and the writer's ACUs on the vertical axis. The maximum is 20 ACUs and the batch threshold is half of it, 10 ACUs; the band between the threshold and the maximum is painted as headroom left free for the queries the service sends when users open screens. The batch repeats writing a chunk and resting briefly. Between chunks it reads the ACUs from a minute ago, pauses if they are over the threshold, and resumes once the value comes down. Because the value it reads is late, ACUs overshoot the threshold a little before coming down, but never reach the maximum. The strip at the bottom uses color to show when the batch is writing, resting, and paused.",
+		steps: [
+			"① Write a chunk, then rest briefly",
+			"② If the value read is over the threshold, pause",
+			"③ Once it comes down, resume from the saved position",
+			"④ Above the threshold stays free as headroom for service requests",
+		],
+		headroom: "Headroom for service requests",
+		max: "Max 20 ACU",
+		limit: "Batch threshold 50%",
+		lagged: "Value read (1 min ago)",
+		modes: { write: "Write chunk", rest: "Short rest", pause: "Paused" },
+	},
+} as const;
+
+type Lang = keyof typeof LABELS;
+type Labels = (typeof LABELS)[Lang];
 
 type Mode = keyof typeof STEPS;
 
@@ -41,15 +73,13 @@ const SIM = (() => {
 	return { acu, mode };
 })();
 
-function captionAt(k: number, done: boolean) {
-	if (done) return "④ 문턱 위는 서비스 요청이 쓸 여유로 비워 둔다";
-	if (SIM.mode[k] === "pause") return "② 읽은 값이 문턱을 넘었으면 멈춘다";
-	return SIM.mode.slice(0, k).includes("pause")
-		? "③ 내려오면 저장해 둔 위치부터 이어 쓴다"
-		: "① 묶음을 쓰고 짧게 쉰다";
+function captionAt(k: number, done: boolean, T: Labels) {
+	if (done) return T.steps[3];
+	if (SIM.mode[k] === "pause") return T.steps[1];
+	return SIM.mode.slice(0, k).includes("pause") ? T.steps[2] : T.steps[0];
 }
 
-function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean) {
+function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolean, T: Labels) {
 	const c = palette(dark);
 	const left = 14;
 	const right = w - 14;
@@ -67,7 +97,7 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	ctx.fillStyle = c.green;
 	ctx.textAlign = "right";
 	ctx.textBaseline = "middle";
-	ctx.fillText("서비스 요청이 쓸 여유", right - 8, y(MAX - 1.6));
+	ctx.fillText(T.headroom, right - 8, y(MAX - 1.6));
 	ctx.save();
 	ctx.setLineDash([5, 4]);
 	ctx.lineWidth = 1.2;
@@ -95,8 +125,8 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	ctx.textAlign = "left";
 	let lx = left;
 	for (const [swatch, label] of [
-		[c.sub, "최대 20 ACU"],
-		[c.red, "배치 문턱 50%"],
+		[c.sub, T.max],
+		[c.red, T.limit],
 	] as const) {
 		ctx.strokeStyle = swatch;
 		ctx.save();
@@ -130,7 +160,7 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 		ctx.beginPath();
 		ctx.arc(x(r), y(SIM.acu[r]), 5, 0, Math.PI * 2);
 		ctx.stroke();
-		pill(ctx, w, x(r), Math.min(bottom - 10, y(SIM.acu[r]) + 18), "읽는 값(1분 전)", c.amber, c.amberFill);
+		pill(ctx, w, x(r), Math.min(bottom - 10, y(SIM.acu[r]) + 18), T.lagged, c.amber, c.amberFill);
 	}
 	ctx.fillStyle = c.blue;
 	ctx.beginPath();
@@ -147,11 +177,8 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 	ctx.textBaseline = "middle";
 	ctx.textAlign = "left";
 	lx = left;
-	for (const [m, label] of [
-		["write", "묶음 쓰기"],
-		["rest", "짧은 쉼"],
-		["pause", "멈춤"],
-	] as const) {
+	for (const m of ["write", "rest", "pause"] as const) {
+		const label = T.modes[m];
 		ctx.fillStyle = color[m];
 		ctx.fillRect(lx, stripY + 30, 10, 10);
 		ctx.fillStyle = c.sub;
@@ -159,9 +186,11 @@ function scene(ctx: CanvasRenderingContext2D, w: number, t: number, dark: boolea
 		lx += 14 + ctx.measureText(label).width + 16;
 	}
 
-	caption(ctx, c, captionAt(upto, done), w, HEIGHT - 26);
+	caption(ctx, c, captionAt(upto, done, T), w, HEIGHT - 26);
 }
 
-export default function ThrottleDemo() {
-	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={scene} label={ARIA} />;
+const SCENES = scenesByLang(LABELS, scene);
+
+export default function ThrottleDemo({ lang = "ko" }: { lang?: Lang }) {
+	return <CanvasFigure height={HEIGHT} cycle={CYCLE} scene={SCENES[lang]} label={LABELS[lang].aria} />;
 }

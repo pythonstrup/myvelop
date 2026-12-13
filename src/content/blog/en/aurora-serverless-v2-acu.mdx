@@ -1,0 +1,353 @@
+---
+title: "Relearning Aurora Serverless v2 from Scratch - ACU"
+description: "Aurora Serverless v2's capacity unit, the ACU: how it grows and shrinks, how to read it in CloudWatch, and how to pace large write jobs to match it."
+pubDate: "2026-11-22T00:29:23+09:00"
+tags: ["aws", "aurora", "serverless", "acu", "cloudwatch", "database"]
+socialImage: "../../../assets/blog/aurora-serverless-v2-acu/og.png"
+---
+import AcuHoursDiagram from "@/materials/aurora-serverless-v2-acu/AcuHoursDiagram";
+import AcuUnitDiagram from "@/materials/aurora-serverless-v2-acu/AcuUnitDiagram";
+import AverageMaxDemo from "@/materials/aurora-serverless-v2-acu/AverageMaxDemo";
+import BulkRewriteDemo from "@/materials/aurora-serverless-v2-acu/BulkRewriteDemo";
+import ClusterAverageDiagram from "@/materials/aurora-serverless-v2-acu/ClusterAverageDiagram";
+import CpuBaselineDiagram from "@/materials/aurora-serverless-v2-acu/CpuBaselineDiagram";
+import FloorTradeoffDemo from "@/materials/aurora-serverless-v2-acu/FloorTradeoffDemo";
+import MetricRowsDiagram from "@/materials/aurora-serverless-v2-acu/MetricRowsDiagram";
+import ProvisionedVsServerlessDiagram from "@/materials/aurora-serverless-v2-acu/ProvisionedVsServerlessDiagram";
+import ScalingDemo from "@/materials/aurora-serverless-v2-acu/ScalingDemo";
+import StorageLayoutDiagram from "@/materials/aurora-serverless-v2-acu/StorageLayoutDiagram";
+import TempSpillDemo from "@/materials/aurora-serverless-v2-acu/TempSpillDemo";
+import ThrottleDemo from "@/materials/aurora-serverless-v2-acu/ThrottleDemo";
+import WriterRoleConsoleDiagram from "@/materials/aurora-serverless-v2-acu/WriterRoleConsoleDiagram";
+
+This post looks at what the ACU, the capacity unit of Aurora Serverless v2, is and why it exists, how to read ACUs in CloudWatch, and what to watch alongside them. It ends with how to pace large write jobs to match ACUs.
+
+## A database you pay for by use
+
+With provisioned Aurora, you pick an instance class such as `db.r6g.xlarge`. Each class comes with a fixed amount of memory and CPU, and the bill depends on the size of the class you picked and how long it ran, not on how much you actually used. So if you pick a large class to survive the busy hours, you pay for that size in the quiet hours too. Pick a small one, and it falls short when things get busy. To avoid both, someone has to change the class every time the load shifts, and connections drop briefly while it changes.
+
+Serverless v2 has you set a range instead of a class. Set a minimum and a maximum in ACUs, and Aurora grows and shrinks capacity within that range to match the load. You pay only for the capacity you actually use. Here is the same day under both models.
+
+<ProvisionedVsServerlessDiagram lang="en" />
+
+Most AWS services are pay-as-you-go. A provisioned instance also bills only for the hours it runs, but the hourly rate is set by the size you picked. Serverless v2 changes that basis to the size you actually use. To bill by the size you use, you need a unit that measures how much you are using right now, just as billing electricity by use needs a unit like the kWh. In Aurora, that unit is the ACU.
+
+That is why Serverless v2 suits databases whose load is spiky or hard to predict. The AWS documentation lists fitting use cases too: services where work arrives in sudden bursts, services that give each customer its own database, new services whose required size is still unknown, and development and test environments.
+
+## How ACUs move
+
+### The unit that counts capacity
+
+An ACU (Aurora Capacity Unit) is the unit that counts Serverless v2 capacity. One ACU bundles about 2 GiB of memory with the CPU and networking that go with it. It is easiest to think in terms of memory. 4 ACUs is roughly a server with 8 GiB of memory, and 12 ACUs is roughly one with 24 GiB.
+
+Here is what one ACU holds and what happens when you stack several.
+
+<AcuUnitDiagram lang="en" />
+
+ACUs don't have to be whole numbers like 1, 2, or 3. Capacity can include a fraction, such as 3.5 ACUs, which means about 7 GiB of memory.
+
+### Storage that ACUs don't count
+
+ACUs count compute capacity such as CPU and memory. The storage that holds data is separate from compute, so even when compute drops to the floor, terabytes of data stay where they are. Aurora has two places it calls storage.
+
+<StorageLayoutDiagram lang="en" />
+
+The cluster volume holds data that must persist, such as tables and indexes. It sits outside the instances, and the writer and readers of a cluster all share this one volume. AWS keeps this data in six copies, two in each of three Availability Zones. Data that isn't in memory is read from here, and when the writer changes data, it turns the change into log records and sends them here.
+
+Local storage is a working disk attached to each instance. When a sort or hash during a query doesn't fit in memory, the overflow is written here as temporary files. Log files pile up here as well. Aurora MySQL also uses it when building indexes or loading data from S3. It is space used briefly during work, so nothing that must persist is kept here.
+
+### The minimum is the floor, the maximum is the ceiling
+
+You set one range per cluster. The writer and readers share the same range, but each instance's capacity moves on its own, so a reader can sit at the floor while the writer is busy.
+
+The minimum is the floor. Capacity drops this far when things are quiet, so the lower the floor, the smaller the bill. Set it to 0, and the instance pauses entirely when there is no work. This automatic pause, however, is available only on Aurora PostgreSQL 16.3, 15.7, 14.12, 13.15 and later, and on Aurora MySQL 3.08.0 and later.
+
+That doesn't mean you should always set it low. A low floor costs you two things. One is speed. While capacity is small, it grows in small increments, so starting from a low floor takes a long time to climb to what you need. The other is cache. Aurora keeps frequently read data in a memory area called the buffer cache, and when capacity shrinks, that data gets evicted. When things get busy again, it has to be read back from the cluster volume.
+
+Let's give the same work to two instances that differ only in their minimum. The top one has a minimum of 0.5 ACUs, the bottom one 4 ACUs.
+
+<FloorTradeoffDemo client:visible lang="en" />
+
+In the end, the minimum trades the bill while idle against speed once things get busy. A good starting point is a little below the capacity you normally use.
+
+The maximum is the ceiling. Even if a badly written query sends load soaring, capacity and cost go no higher than this. On the other hand, a low ceiling keeps the instance from growing when it really needs to, and every query slows down. The ceiling applies per instance, so with three instances, the cluster as a whole can use up to three times the maximum.
+
+### Capacity that grows bit by bit
+
+Aurora continuously watches each instance's CPU, memory, and network usage. The AWS documentation calls these three together the load. The load includes not only queries from the application but also the database's background work and Aurora's own management tasks. As soon as any one of the three starts to run short at the current capacity, Aurora adds capacity.
+
+How much it adds at a time depends on the current capacity. While capacity is small, it adds 0.5 ACUs at a time, and the larger capacity gets, the bigger the increment. So the larger the capacity, the faster it grows.
+
+Suppose a cluster with a minimum of 1 ACU and a maximum of 20 ACUs receives a job that needs more than the maximum. The blue line is capacity, and the orange line is the needed capacity.
+
+<ScalingDemo client:visible lang="en" />
+
+At first, the blue line struggles to catch the orange one, because while capacity is small, it grows only a little at a time. The red area between the two lines is the shortfall in the meantime. As capacity grows, each increment grows too, and the area narrows quickly. But once capacity reaches the 20-ACU maximum, it grows no further. The red area left at that point stays until the job ends, and queries slow down by that much.
+
+The database doesn't stop while capacity changes. Connections stay open, and running queries and transactions aren't interrupted. Aurora also doesn't wait for a quiet moment, such as a transaction ending or a lock being released, before changing capacity. Whether a transaction is running or a table is locked, it changes capacity right away if needed.
+
+> <strong>Readers can follow the writer</strong>  
+> If you set a reader's promotion tier to 0 or 1, the writer's current capacity becomes the reader's minimum capacity. The reader stays as large as the writer so it can take over the writer role right away during a failover. With a tier of 2 to 15, the reader scales independently of the writer.
+
+## Reading ACUs in CloudWatch
+
+### Two metrics for ACUs
+
+In CloudWatch, you see ACUs through two metrics.
+
+| Metric | Meaning |
+| --- | --- |
+| `ServerlessDatabaseCapacity` | Current capacity (ACUs) |
+| `ACUUtilization` | Current capacity divided by the maximum ACUs (%) |
+
+When `ACUUtilization` approaches 100%, the instance has climbed as high as it can go.
+
+`ServerlessDatabaseCapacity` is available both per instance and per cluster. Read the cluster-level value with care, though. It is the average across instances, so even if the writer is pinned at the maximum, a reader at the floor pulls the value down to somewhere in between. Say the writer is at 20 ACUs and a reader at 2 ACUs.
+
+<ClusterAverageDiagram lang="en" />
+
+The cluster-level value is 11 ACUs. That is only a little over half the maximum and looks like there is room to spare, but the writer has already hit the maximum. To see the effect of a write job, read the writer's value separately.
+
+It is better not to pick the writer's value by instance name. When a failover happens, one of the readers takes over the writer role. If you picked by instance name, from then on you would be reading the instance that became a reader, not the writer. Specify the cluster name (`DBClusterIdentifier`) together with the role (`Role=WRITER`), and you read whichever instance is the writer at the time.
+
+In the CloudWatch console, open the `DBClusterIdentifier, Role` group under the RDS metrics and select the row whose `Role` is `WRITER`. Say the cluster is named demo-cluster and the first writer is demo-instance-1.
+
+<WriterRoleConsoleDiagram lang="en" />
+
+Before the failover, the two lines overlap. Once the failover turns demo-instance-1 into a reader, the gray line picked by instance name drops to the reader's value. The blue line picked by `Role=WRITER` carries on with the new writer's value.
+
+### Short peaks that Average hides
+
+Aurora measures capacity every second but sends it to CloudWatch in one-minute values. Each one-minute value bundles the measurements taken during that minute, and the statistic you choose decides how they are summarized. Average is the mean over that minute, and Maximum is the highest value during it.
+
+The difference shows up with short peaks. Say that during one minute, capacity stayed at 4 ACUs for 50 seconds and jumped to 20 ACUs for only 10 seconds. That minute's Average is (4×50 + 20×10) ÷ 60, about 6.7 ACUs, and its Maximum is 20 ACUs.
+
+Let's follow 60 per-second measurements as they shrink into a single one-minute value.
+
+<AverageMaxDemo client:visible lang="en" />
+
+Maximum reacts even to peaks a few seconds long. So if you watch only Maximum, things always look dangerous, and if you watch only Average, you miss short peaks. It works better to read sustained pressure from Average, and whether capacity touched the maximum even briefly from Maximum.
+
+### Recent values that arrive late
+
+A one-minute value is filled in only after that minute ends. If you query the minute that just ended right away, the value may be missing or only partly reflected.
+
+So query the last few minutes at once and use the most recent value that is complete. Even that value describes the state at least a minute ago. Code that paces work by ACUs therefore always reacts at least a minute late.
+
+### CPU and memory metrics that mean something else
+
+In Serverless v2, two familiar metrics change meaning.
+
+`CPUUtilization` is the CPU in use divided by <strong>the CPU available at the maximum ACUs</strong>, not at the current capacity. If an instance in a cluster with a 20-ACU maximum is using all the CPU of its current 4 ACUs, `CPUUtilization` still reads around 20%.
+
+`FreeableMemory` is also based on the maximum capacity. It shows the memory that would be left if the instance grew to its maximum, so it reads about 2 GiB higher for every ACU the current capacity is below the maximum. As a result, it doesn't drop near 0 until the instance reaches its maximum.
+
+Putting the same instance side by side against both baselines makes the difference clear.
+
+<CpuBaselineDiagram lang="en" />
+
+Even when both metrics look comfortable, the instance doesn't necessarily have room to spare right now. To read how busy a Serverless v2 instance is, use `ServerlessDatabaseCapacity` and `ACUUtilization`.
+
+## Metrics to check when ACUs rise
+
+Aurora watches CPU, memory, and network together and adds capacity when any one of them runs short. So the ACU graph alone can't tell you why ACUs went up. CPU, the usual metric for how busy a database is, isn't enough either. To decide whether to widen the range, fix a query, or turn off a feature you enabled, put the metrics that point to the cause next to ACUs.
+
+Here are a few common cases, with what drives ACUs up in each and which metrics to check alongside them.
+
+| When this happens | Resource driving ACUs up | Metrics to check with ACUs |
+| --- | --- | --- |
+| Heavy queries pile up, or there are many concurrent connections | CPU | `CPUUtilization`, `DatabaseConnections` |
+| Many rows are rewritten at once | Memory, storage writes | `WriteIOPS`, `StorageNetworkTransmitThroughput` |
+| A sort or aggregation doesn't fit in memory | Network traffic to and from local storage | `TempStorageIOPS`, `TempStorageThroughput` |
+| Capacity doesn't come down to the minimum even with no requests | Enabled features and background work | `DatabaseConnections`, `CommitThroughput` |
+
+### When CPU drives it
+
+This is the most familiar case. The AWS documentation names heavy or inefficient work and many concurrent connections as causes of high CPU use. Here, `CPUUtilization` rises along with ACUs. As shown earlier, though, `CPUUtilization` is calculated against the maximum ACUs and reads low, so look at whether it rises at the same time as ACUs rather than at how big the number is. Say you lined up three metrics on a shared time axis while heavy queries piled up.
+
+<MetricRowsDiagram scenario="cpu" lang="en" />
+
+### When memory and writes drive it
+
+In this case, CPU stays calm while ACUs climb sharply. The AWS documentation explains that capacity increases are mostly caused by memory use and CPU activity. If CPU is calm, memory is worth suspecting first.
+
+Picture a job that rewrites many rows at once. To change a row, the database has to read the page holding that row into the buffer cache and modify it there, then turn the change into log records and send them to the cluster volume. The per-row computation is simple, so it doesn't use much CPU. But there are many pages to load into the cache, so it uses a lot of memory, and many writes go out to storage. That is why the CPU graph stays calm while ACUs climb sharply.
+
+Here is what happens inside the writer, step by step. At the top are the cluster volume and the writer's buffer cache; at the bottom are bars for memory, CPU, storage writes, and ACUs. The full length of the memory bar is 40 GiB, which corresponds to the 20-ACU maximum. Because 1 ACU is about 2 GiB of memory, the memory bar and the ACU bar move by the same length. The numbers on the bars are assumed values chosen to show the flow.
+
+<BulkRewriteDemo client:visible lang="en" />
+
+Add the fact that `CPUUtilization` is based on the maximum ACUs, and the CPU graph reads even lower. Measure how much load a large write job puts on the database by ACUs, not by CPU.
+
+To check whether ACUs are rising because of writes, it helps to put the writer's `WriteIOPS` and `StorageNetworkTransmitThroughput` alongside them. `WriteIOPS` is the number of log records sent to the cluster volume per second, and `StorageNetworkTransmitThroughput` is the number of bytes sent to the cluster volume per second. Say you put four metrics on one screen with a shared time axis while a large write job runs. The shapes of the graphs are assumed for illustration.
+
+<MetricRowsDiagram scenario="write" lang="en" />
+
+CPU stays calm throughout the job, while ACUs and both write metrics rise together when the job starts and come down together when it ends. When they move at the same time like this, you can infer that writes drove ACUs up. The write metrics jump as soon as the job starts, but ACUs follow a step behind because they grow bit by bit, just as in the scaling figure earlier.
+
+### When temporary files drive it
+
+Occasionally, ACUs rise even though neither CPU nor memory explains it. For such cases, the AWS documentation points to local storage as a place to look.
+
+A sort or hash runs within a set amount of memory, and when memory runs short, it moves the overflow out to temporary files and finishes the work from there. It's like spreading some papers on the floor when your desk is too small. These temporary files go to the local storage we saw earlier.
+
+Data moves in and out of a DB instance along three paths: to and from the application, to and from the cluster volume, and to and from local storage. Let's follow what travels along each path while a single sort query overflows memory. Each box shows the name of the metric that measures its path, along with a small graph of how that value has moved so far.
+
+<TempSpillDemo client:visible lang="en" />
+
+`NetworkThroughput` measures traffic to and from the application, and `StorageNetworkThroughput` measures traffic to and from the cluster volume. Temporary files moving to and from local storage are measured separately by `TempStorageIOPS` and `TempStorageThroughput`, which exist only in Serverless v2. If these two rise along with ACUs, start by looking for sort or aggregation queries that overflow memory.
+
+### When it won't come down while idle
+
+Conversely, ACUs sometimes don't come down to the minimum even though the application is quiet. The AWS documentation first points to features you have enabled. Features such as Performance Insights, Enhanced Monitoring, CloudWatch Logs exports, and global databases use resources on their own. Setting parameters that size shared memory, such as `max_connections`, above their defaults also keeps capacity from coming down to the minimum. Background work such as purge, and cluster management overhead that grows with the amount of data, can also be the cause.
+
+In that case, look at `DatabaseConnections`, the number of connections, together with `CommitThroughput`, the number of commits per second. On Aurora MySQL, you can also use `Queries`, the number of queries per second. If connections and commits are at the floor but ACUs are high, the cause lies not in the application but in enabled features or work inside the database.
+
+<MetricRowsDiagram scenario="idle" lang="en" />
+
+In the end, ACUs are the result, and the cause lies somewhere among CPU, memory, network, and work inside the database. When looking for the cause, put these metrics next to ACUs and read them together. When deciding when to pause a large write job, on the other hand, you only need to watch ACUs, the single result that combines all of these causes. That is also why the batch later in this post is paced by ACUs.
+
+## When capacity runs short
+
+### Every query slows down at the maximum
+
+An instance at its maximum can't grow any further. The load stays the same, but CPU and memory don't increase, so the queries coming into that instance share the limited resources and all of them slow down. If a large write job pushed capacity to the maximum, even page loads that have nothing to do with the job slow down with it. If the application sets query timeouts, some requests fail when they hit them.
+
+Hitting the maximum often makes things worse. If an instance keeps restarting because it runs out of memory or CPU, Aurora puts it in the `incompatible-parameters` state and records an event saying whether the restart was due to a lack of memory or a lack of CPU. In this state, operations such as engine version upgrades are blocked.
+
+### Things slow down while capacity catches up, too
+
+Things can slow down even without hitting the maximum, because capacity doesn't grow to what's needed all at once but bit by bit. The red area painted before the maximum in the scaling figure earlier is exactly this.
+
+The AWS documentation doesn't give a figure for how many ACUs are added every few seconds. Instead, it explains that the rate of growth depends on the current capacity. The smaller the capacity, the smaller each increment, so the farther apart the minimum and maximum are, the longer it takes to climb all the way.
+
+When a large job suddenly lands on an instance resting at the floor, both that job and other queries have to get by with too little capacity while it climbs. That is also why I said earlier not to set the minimum too low. The AWS documentation also explains that the smaller the gap between the current and needed capacity, the more precisely Aurora decides how much and how fast to scale.
+
+## Pricing
+
+### ACU-hours
+
+Serverless v2 bills in ACU-hours. Using 1 ACU for an hour is 1 ACU-hour. On a capacity graph, the area under the line is the ACU-hours.
+
+Let's draw a day that normally sits at 2 ACUs and climbs to 20 ACUs for just one hour.
+
+<AcuHoursDiagram lang="en" />
+
+The peak lasts only an hour, yet its area is more than a third of the baseline for the whole day.
+
+As of November 2026, the unit prices in the Seoul Region are as follows.
+
+| Cluster storage configuration | Price per ACU-hour |
+| --- | --- |
+| Aurora Standard | $0.20 |
+| Aurora I/O-Optimized | $0.26 |
+
+MySQL and PostgreSQL have the same unit price. Storage is billed separately, and on Standard, I/O requests are billed too. The bill is calculated from the `ServerlessDatabaseCapacity` we saw earlier. In some cases, such as using only part of an hour, it can differ slightly from a value you compute directly from the metric's average.
+
+### What a one-hour batch costs
+
+Say a single writer normally sits at 2 ACUs and climbs to 20 ACUs during a batch job that runs for an hour every day. Assuming a 730-hour month and 30 batch runs a month, it works out like this.
+
+| Item | Calculation | ACU-hours |
+| --- | --- | --- |
+| Baseline | 2 ACUs × 730 hours | 1,460 |
+| Added by the batch | (20 − 2) ACUs × 1 hour × 30 days | 540 |
+| Total | | 2,000 |
+
+At the Standard rate, that comes to 2,000 × $0.20 = $400. A one-hour daily batch takes up more than a quarter of the monthly bill.
+
+If you add a reader with promotion tier 0 or 1, it climbs to 20 ACUs to match the writer's size even though it doesn't run the batch. The cluster's total ACU-hours then double.
+
+## Pacing large write jobs to match ACUs
+
+### Read ACUs between chunks
+
+The batch isn't the only thing using the writer. Every time a user opens a screen or presses a button, the service sends queries to the same writer as well. In this post, I'll call these everyday queries service requests. If you run a large write job all at once, capacity climbs to the maximum, and as we saw earlier, even service requests slow down. So split the job into chunks and read ACUs between chunks to set the pace.
+
+1. Read the writer's ACUs.
+2. If they are above the threshold, rest and read again. Don't write the next chunk until they come down.
+3. If they are below the threshold, write one chunk.
+4. Rest briefly and go back to step 1.
+
+To pause and resume, you need a record of how far you got. If you save the last key processed in each chunk, you don't have to start over, whether you are resuming after a rest or the job died and came back up.
+
+### Set the threshold low
+
+Don't put the threshold near the maximum. If the batch uses capacity right up to the edge of the maximum, there is no room left for service requests. So split the capacity up to the maximum into the batch's share and headroom for service requests, and set the batch threshold well below the maximum. Say you set the batch threshold at 50% `ACUUtilization` in a cluster with a 20-ACU maximum. The batch stops around 10 ACUs, and the remaining 10 ACUs stay free as headroom for service requests.
+
+You also have to account for the metric arriving late. The value you read now describes the state at least a minute ago, so if one chunk is big enough to push capacity to the maximum in that time, the threshold is pointless. Keep chunks small enough that noticing late still does no harm.
+
+You also need to decide which statistic to read. If you read Maximum, short peaks from service requests will trip it and keep pausing the batch. To see sustained pressure like the kind a batch creates, Average is the right fit.
+
+Apply all these rules, and the batch moves like this. The orange circle is the minute-old value the batch reads.
+
+<ThrottleDemo client:visible lang="en" />
+
+Because the value it reads is late, ACUs overshoot the threshold a little before coming down. Still, the chunks are small, so capacity doesn't reach the maximum in the meantime.
+
+### Stop when you can't read the value
+
+Sometimes the CloudWatch call fails, or the latest one-minute value is empty. There are two ways to handle it.
+
+| Choice | When there is no value | When it fits |
+| --- | --- | --- |
+| Proceed (fail-open) | Keep writing | The job has a deadline, and a briefly slow database does little harm |
+| Stop (fail-closed) | Rest | The job can wait, and users get hurt if the database gets stuck |
+
+If the point of the throttle is to protect service requests, make stopping the default. While you can't read the metric, you can't tell whether the database is okay. Left alone, though, the job could sit paused for a long time without anyone noticing, so send an alert if it stays paused beyond a set time, whatever the reason.
+
+Whichever you choose, never read a missing value as 0. 0 ACUs means idle, so if every missing value reads as 0, proceeding becomes the default behavior even though you never chose it. Handle missing values separately.
+
+Here is the approach so far in code. Writing a chunk, reading the metric, and the alert function are omitted.
+
+```ts
+type AcuReading = { kind: 'value'; utilization: number } | { kind: 'missing' }
+
+const PAUSE_AT_UTILIZATION = 50 // assumed: 50% of the maximum ACUs
+const SHORT_REST_MS = 2_000
+const LONG_REST_MS = 60_000
+const ALERT_AFTER_MS = 30 * 60_000
+
+async function runBatch(): Promise<void> {
+  for (;;) {
+    await waitUntilAcuIsLow()
+    const { done } = await writeNextChunk() // writes one chunk from the saved position and updates the position
+    if (done) return
+    await sleep(SHORT_REST_MS)
+  }
+}
+
+async function waitUntilAcuIsLow(): Promise<void> {
+  const startedAt = Date.now()
+  for (;;) {
+    // Role=WRITER, 1-minute Average, the most recent complete value
+    const reading: AcuReading = await readWriterAcuUtilization()
+    if (reading.kind === 'value' && reading.utilization < PAUSE_AT_UTILIZATION) return
+    // Without a value, don't proceed (fail-closed)
+    if (Date.now() - startedAt > ALERT_AFTER_MS) await notifyOnce('The batch has been paused for a long time')
+    await sleep(LONG_REST_MS)
+  }
+}
+```
+
+`AcuReading` gives the case with a value and the case without one separate types. That leaves no room to read a missing value as if it were 0.
+
+## Summary
+
+One ACU is a unit that bundles about 2 GiB of memory with matching CPU and networking. Aurora adds capacity when any one of these three runs short. So ACUs are the result, and the cause that drove capacity up always lies in other metrics. What this post covered comes down to five points.
+
+1. <strong>When ACUs rise, check the cause metrics first.</strong> If CPU drove them up, `CPUUtilization` rises with them. For a job that rewrites many rows, CPU stays calm while the memory and write metrics rise. For a sort that overflows memory, `TempStorageThroughput` rises. Line them up on a shared time axis, and the cause shows.
+2. <strong>First decide what to read and how.</strong> The cluster-level value is an average that hides the writer, so read the writer separately with `Role=WRITER`. Average misses short peaks, and Maximum reacts even to peaks a few seconds long, so when you set an alarm, first decide what you want to catch. A low `CPUUtilization` doesn't mean the instance is idle either, because it is calculated against the maximum ACUs.
+3. <strong>The bill is the area under the graph.</strong> You pay for the minimum all day, even when there is no work. Even a one-hour daily peak takes a big share of the monthly bill if it is tall. A reader with promotion tier 0 or 1 grows along with the writer and adds that much to the bill.
+4. <strong>The minimum trades cost against speed.</strong> A low floor makes the idle bill smaller. In exchange, when things get busy, capacity grows bit by bit, so things are slow while it catches up, and the data that was in the buffer cache has been evicted. Start a little below the capacity you normally use.
+5. <strong>Split large write jobs while watching the writer's ACUs.</strong> Read the writer's `ACUUtilization` between chunks, and set the threshold well below the maximum to leave headroom for service requests. The value you read is at least a minute late, so keep chunks small. Decide in advance what to do when you can't read the value.
+
+## References
+
+-   AWS, [How Aurora Serverless v2 works](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2.how-it-works.html)
+-   AWS, [Performance and scaling for Aurora Serverless v2](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2.setting-capacity.html)
+-   AWS, [Scaling to Zero ACUs with automatic pause and resume for Aurora serverless](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html)
+-   AWS, [Amazon CloudWatch metrics for Amazon Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html)
+-   AWS, [Monitoring Amazon Aurora metrics with Amazon CloudWatch](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/monitoring-cloudwatch.html)
+-   AWS, [Amazon CloudWatch dimensions for Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/dimensions.html)
+-   AWS, [Amazon Aurora pricing](https://aws.amazon.com/rds/aurora/pricing/)
