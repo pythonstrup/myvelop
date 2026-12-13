@@ -81,7 +81,9 @@ Here are the two side by side, showing how the send count and the history count 
 
 Tying them fits when writing history is a precondition of sending. If the communication falls under a regulation where "no record of sending means it was not sent," you tie them and gain completeness. Cutting them fits when history exists for after-the-fact analysis and CS, so rare record loss is acceptable.
 
-Suppose that for this post's service, history is not a precondition of sending. Follow the cutting side, and a condition on the storage emerges. It must accept events from outside the send path and write them, and sending must continue even when a write fails.
+If you choose to cut them apart, the condition on the storage is this. It must accept events from outside the send path and write them, and sending must continue even when a write fails.
+
+If you choose to tie them together, the condition flips. Writing history moves inside the send flow, so the storage must be as fast as sending and always up, and it must confirm a successful write on the spot. Among the candidates later on, the one that fits this spot best is a relational DB.
 
 ### 2. When to write the record
 
@@ -95,7 +97,7 @@ The record-after-finalization approach ends with one message as one history row 
 
 State transitions fit when in-flight sends must be visible directly in the history, or when thrown calls must enter the denominator before retries finish. Record-after-finalization fits when something else already holds the fact of submission. With a queue in place as in Part 1, the queue's job already holds the fact of submission. If the history DB copied it, volume would only grow and the two records could drift apart. Progress can be watched on the queue's dashboard.
 
-This post follows record-after-finalization. Three statuses are recorded.
+If you choose record-after-finalization, three statuses are recorded.
 
 | Status | Meaning | Published when |
 | --- | --- | --- |
@@ -111,21 +113,25 @@ A request rejected wholesale with a 4xx is still a failure that received a respo
 
 All the storage needs is append. No UPDATE, and no batch that scans for unresolved rows.
 
+If you choose state transitions, it is the opposite. You need a storage that can edit rows or add a row per status, and that can find rows left unresolved for a long time by a condition. Object storage and log streams are not suited to this, and an analytics DB can do it but is weak at small writes and edits. Among the candidates later on, the relational DB is the best fit for this job.
+
 ### 3. Where to filter duplicates in the history
 
 Retries are everywhere. The queue can run a job again, and the same event can flow twice through the middle of a pipeline. Each time, the same send can be written into the history twice. What is settled here is <strong>history idempotency</strong>. One send must be one record in the history too. Send idempotency, not sending the same message twice, is a separate problem and comes back in the section where the storage is chosen. There are broadly two places to filter: mid-flow and the final history.
 
 Making exactly-once in the middle of a pipeline needs one more stateful store that remembers processed keys. That store becomes a new point of failure, and eventually you are back at the question of who deduplicates the deduplicator. Filtering mid-flow fits when several places read the history and none of them can filter duplicates on its own.
 
-Filter at the final history, and delivery can stay at-least-once as long as one message reads as one row when the history is read. However many times the same event flows through the middle does not matter. The storage decides the means. If the storage can enforce a uniqueness constraint, a PK or UNIQUE settles it at load time, and if it cannot enforce one, filter at query time. This side fits when you can control reading the history through a single surface. This post follows filtering at the final history.
+Filter at the final history, and delivery can stay at-least-once as long as one message reads as one row when the history is read. However many times the same event flows through the middle does not matter. The storage decides the means. If the storage can enforce a uniqueness constraint, a PK or UNIQUE settles it at load time, and if it cannot enforce one, filter at query time. This side fits when you can control reading the history through a single surface.
 
 Either way, there is one premise. However many times the same send is retried, <strong>its identifier must not change.</strong> If the identifier cannot serve as a key, no layer can recognize a duplicate.
 
 The condition on the storage is a means of guaranteeing uniqueness. Per message or per send group, either works.
 
+If you decide to filter mid-flow, you need one more store in the pipeline to remember processed keys. A key-value store such as Redis or DynamoDB takes that spot, and whichever candidate below you pick, this store comes along with it.
+
 ### Projecting the decisions onto the data
 
-Settle the three and the data's shape follows. The abstract items from the requirements section become concrete fields here for the first time. The recipient identifier is `user_id`, the final result `status`, the failure reason `status_code`, and the sent content `variables`.
+If, across the three decisions, you chose to cut, to record after finalization, and to filter at the final history, the data's shape follows like this. The items sorted out in "What needs to be recorded" become concrete fields here for the first time. The recipient identifier is `user_id`, the final result `status`, the failure reason `status_code`, and the sent content `variables`.
 
 ```typescript
 export type NotificationHistoryGroup = {
@@ -152,20 +158,20 @@ The shape itself adds one more condition on the storage. <strong>The nested grou
 
 ### What the design demands from storage
 
-With the three settled, this is what remains to ask of the storage.
+If you chose the same sides, this is what remains to ask of the storage. What changes when you choose the other side is noted at the end of each decision. Below, the storages are compared against these conditions, while also pointing out the options that suit readers who decided differently.
 
 - Writable from outside the send path
 - Can flatten the two-layer group/entry structure into two units
 - Append-only is enough (no UPDATE, no sweep)
-- Has a means of per-message uniqueness (a constraint, or a controlled query surface)
+- Has a means of guaranteeing uniqueness (per message or per send group, by a constraint or a controlled query surface)
 - Has a place to archive the raw original
 - Plus aggregation scans, two-year retention, and joining the user table, from the initial conditions
 
 ## Where to store history
 
-Five options, one yardstick. On top of the conditions above, I add three things whose values differ by storage: when the storage splits in two, whether divergence fixes itself (consistency); how long it takes for a write to show up in queries (freshness); and how many things there are to manage and how the cost grows (operational burden).
+Six options, one yardstick. The options are framed as categories of technology, with AWS services as examples. S3 is one example of object storage, SNS of a pub/sub broker, Firehose of managed buffered ingestion, and Kinesis of a log stream. Other clouds and open-source projects have something that fills the same spot. On top of the conditions above, I add three things whose values differ by storage: when the storage splits in two, whether divergence fixes itself (consistency); how long it takes for a write to show up in queries (freshness); and how many things there are to manage and how the cost grows (operational burden).
 
-### 1. A relational database
+### 1. Store it in a relational database
 
 <pre class="mermaid">{`flowchart LR
     accTitle: A dedicated relational DB for history
@@ -177,7 +183,7 @@ Five options, one yardstick. On top of the conditions above, I add three things 
     SQL -. "re-load for analytics" .-> AP["Analysis platform"]
 `}</pre>
 
-By the previous section's decisions, this option starts at a disadvantage. There is still a reason to examine it in detail as the first candidate. It is <strong>the only candidate that lets design decisions 1 and 2 be answered the other way</strong>. The other three do not offer that choice. So what to look at here is whether it pays enough to take those decisions back.
+If in the previous section you chose to cut and to record after finalization, this option starts at a disadvantage. There is still a reason to examine it in detail as the first candidate. It is <strong>the candidate that fits best when design decisions 1 and 2 are answered the other way</strong>. The other five can hardly offer that choice. So what to look at here is whether it pays enough to take those decisions back.
 
 Write the message row with `REQUESTED` right before the external API call and close it after the response, and even a call that throws wholesale leaves a trace. No waiting for retries to run out. Idempotency is caught by a constraint, too.
 
@@ -239,7 +245,9 @@ The query-pattern problem stays to the end. Three of the four patterns are aggre
 >
 > If you choose the relational DB option, though, the pattern follows naturally. The message row is the outbox row, and the re-loading that moves data to the analysis platform is the relay. What I called a waypoint above is this structure.
 
-### 2. A serial S3 pipeline
+### 2. Make object storage the source and pass data along in sequence
+
+This structure makes object storage the source and moves data downstream one step at a time. Built on AWS, it looks like the picture below, and this post calls it serial S3.
 
 ![A serial pipeline where the worker writes events straight to S3 with PutObject, and s3:ObjectCreated notifications flow through SQS with a DLQ to Lambda, which loads the analysis platform.](../../../assets/blog/bullmq-notification-part-3-delivery-history/history/direct-s3.svg)
 
@@ -253,9 +261,11 @@ Making S3 the source brings a decision along with it. Objects are effectively ne
 
 What it gives up is that, being serial, when the front clogs, everything behind falls behind with it. But it slows rather than stops, and once recovered it catches up on the backlog by itself.
 
-This option fits when consumers are mostly after-the-fact analysis that can accept seconds to minutes of delay, and the archived original and the analysis tables must always agree. If real-time is a requirement, look at the next option.
+This option fits when consumers are mostly after-the-fact analysis that can accept seconds to minutes of delay, and the archived original and the analysis tables must always agree. If real-time is a requirement, the next option is also worth a look.
 
-### 3. SNS fan-out
+### 3. Publish once to a broker and split it in two
+
+This structure puts a pub/sub broker in the middle. On AWS, SNS is that broker, and this post calls it SNS fan-out.
 
 ![A structure where the worker publishes to SNS, which fans out independently to an S3 archive path through Firehose and an analysis-platform loading path through SQS.](../../../assets/blog/bullmq-notification-part-3-delivery-history/history/sns.svg)
 
@@ -267,9 +277,11 @@ Follow how the counts in S3 and the analysis platform move in each design when o
 
 <SerialFanoutDemo client:visible lang="en" />
 
-This option fits when failure rates must show up on a real-time dashboard, or anomalies must be caught within seconds. <strong>In the end it is a question of buying freshness or buying completeness.</strong> If the consumers are all after-the-fact analysis, there is little reason to pay with consistency and manual backfills to get second-level freshness.
+This option fits when failure rates must show up on a real-time dashboard, or anomalies must be caught within seconds. <strong>In the end it is a question of buying freshness or buying consistency.</strong> If the consumers are all after-the-fact analysis, there is little reason to pay with consistency and manual backfills to get second-level freshness.
 
-### 4. Going through Firehose
+### 4. Collect in a buffer and write in batches
+
+This structure puts a managed buffer in front of object storage. On AWS, Firehose is that buffer, and this post calls it via Firehose.
 
 ![A structure where single-message sends go through the Firehose buffer while bulk sends bypass Firehose and load S3 directly, splitting the path in two.](../../../assets/blog/bullmq-notification-part-3-delivery-history/history/firehose-s3.svg)
 
@@ -277,7 +289,7 @@ It sits alongside the previous two but is a slightly different kind of thing. It
 
 The reason to insert it is cost. S3 has no API for uploading several objects at once, so with many single-recipient sends, one job becomes one object. Say there are 10 million single-recipient sends a month. Writing straight to S3 means 10 million PUTs, and at the S3 Standard PUT price ($0.005 per 1,000 requests in us-east-1), the PUTs alone come to $50. Each object also brings an SQS message and Lambda processing with it.
 
-Buffer and batch them and this gap disappears, and with Firehose you do not have to build that buffering yourself. But <strong>it bills every record rounded up to the next 5KB.</strong> If one record is 0.5KB, it is billed as 5KB, ten times over. At 10 million records, data that is actually under 5GB becomes about 48GB on the bill, which at $0.029 per GB comes to about $1.4.
+Collect them in a buffer and bundle several into one object, and the PUTs and the processing that follows them shrink together. With Firehose you do not have to build that buffering yourself. But <strong>it bills every record rounded up to the next 5KB.</strong> If one record is 0.5KB, it is billed as 5KB, ten times over. At 10 million records, data that is actually under 5GB becomes about 48GB on the bill, which at $0.029 per GB comes to about $1.4.
 
 | 10 million single sends a month | Direct S3 PUT | Via Firehose |
 | --- | --- | --- |
@@ -305,9 +317,9 @@ Put the same outage through SNS fan-out and a log stream side by side, and the t
 
 How far it can catch up is bounded by the retention period. Kinesis Data Streams keeps records for 24 hours by default and can extend that up to 365 days, with extra charges beyond 24 hours. An outage longer than the retention period still has to be backfilled by replaying from S3. S3 remains the long-term source that keeps two years, and the stream acts as the source only for its retention period.
 
-Consumers process each record at least once, as with the other options. The same event can be written twice, but decision 3 already chose to filter at the final history, so there is nothing extra to do.
+Consumers process each record at least once, as with the other options. The same event can be written twice. If you chose in decision 3 to filter at the final history, there is nothing extra to do.
 
-What you give up is always-on cost and operations.
+What you give up is always-on cost and operational burden.
 
 - <strong>You pay for as long as it is on.</strong> Provisioned mode charges an hourly rate per shard, and on-demand mode on its standard pricing also charges an hourly rate per stream on top of the data volume. It is money spent even at dawn, when nobody is sending.
 - <strong>One bad record holds up a shard.</strong> When Lambda returns an error while reading from Kinesis, processing of the next records in that shard stops. That is the price of keeping order. From the start, cap the retry count and the record age, and set it up so that a batch that keeps failing is skipped and its position is recorded elsewhere.
@@ -315,47 +327,62 @@ What you give up is always-on cost and operations.
 
 This option fits when you need to see failure rates within seconds, yet cannot accept the two stores staying diverged, and volume is steady enough to justify always-on cost. If you already run a stream for something else, all you add is two consumers.
 
-### The five side by side
+### 6. Write straight to an analytics DB
 
-| Criterion | Relational DB | Serial S3 | SNS fan-out | Via Firehose | Log stream |
-| --- | --- | --- | --- | --- | --- |
-| Aggregation queries | Indexes hold, then hit a wall | Analysis platform's job | Analysis platform's job | Analysis platform's job | Analysis platform's job |
-| Coupling to sending | Propagates if synchronous | Cut | Cut | Cut | Cut |
-| History idempotency | At load time, by constraint | Dedup at query time | Dedup at query time | Dedup at query time | Dedup at query time |
-| Duplicate-send guard | Possible by recording before sending | None | None | None | None |
-| Unresolved rows | Sweep needed | None | None | None | None |
-| Consistency | Single store | Self-healing | Manual backfill | Self-healing | Self-healing within retention |
-| Freshness | Immediate | Seconds to minutes | Seconds | Buffer interval (1–15 min) | Seconds |
-| Things to manage | Instance · sweep · purge · deletion pipeline | S3 · SQS · Lambda | Those + SNS | Those + the stream | Log stream · Firehose · Lambda · S3 |
-| What cost scales with | Instance size and uptime | Object count | Object count and publish count | Data volume (5KB rounding) | Uptime and data volume |
+Every option so far left the original somewhere and then moved it to the analysis platform. There is also a road that drops the middle and writes directly to an analytics DB. Events go straight into the analysis platform the earlier options loaded into last, meaning an analytics DB that takes in loads, such as ClickHouse or BigQuery, and aggregation happens right there too.
 
-The cost ranking changes depending on where volume grows. With few objects, serial S3 is cheaper than the relational DB, which is billed for as long as it is running. When single-recipient sends pile up and the object count grows, PUT charges make up most of the bill, and inserting Firehose in that range cuts the object count down to one per buffer interval. The relational DB has to grow its instance as volume grows. A log stream, like the relational DB, carries a floor charge for as long as it is on, so the lower the volume, the worse it fares.
+<strong>It has the fewest steps.</strong> There is no pipeline to move the original and no two stores to keep in line. Writes show up in aggregations right away, so freshness is seconds, and joins with the user table finish inside the analytics DB too.
+
+You give up three things.
+
+- <strong>No raw original is left.</strong> Among the conditions the design set, it fails the one asking for a place to archive the raw original. The transformation that flattens the nested structure finishes before loading, so there is no source to return to when the transformation was wrong or a new question comes up. Putting the original JSON into a column alongside avoids this, but that column also piles up in the analytics DB for two years.
+- <strong>You need a buffer outside the send path.</strong> If the worker writes to the analytics DB directly, the effect of the analytics DB slowing down or stopping reaches the worker. Keeping decision 1 means putting a queue between the worker and the analytics DB, and the advantage of having the fewest steps shrinks by that much.
+- <strong>It is weak at taking small writes often.</strong> A column-oriented analytics DB is built to take writes in batches. The ClickHouse documentation recommends inserting at least 1,000 rows at a time, ideally 10,000 to 100,000, and warns that frequent small writes leave background merges unable to keep up, making queries slow and causing errors. There is also asynchronous inserting, where the server does the batching for you, but the batching itself does not go away.
+
+This option fits when you already have an analytics DB, you either do not need to keep the original separately or a raw column inside the analytics DB is enough, and you want to see failure rates within seconds without adding more components.
+
+### The six side by side
+
+| Criterion | Relational DB | Serial S3 | SNS fan-out | Via Firehose | Log stream | Straight to analytics DB |
+| --- | --- | --- | --- | --- | --- | --- |
+| Aggregation queries | Indexes hold, then hit a wall | Analysis platform's job | Analysis platform's job | Analysis platform's job | Analysis platform's job | Analytics DB handles it directly |
+| Coupling to sending | Propagates if synchronous | Cut | Cut | Cut | Cut | Cut if a queue sits in between |
+| History idempotency | At load time, by constraint | Dedup at query time | Dedup at query time | Dedup at query time | Dedup at query time | Dedup at query time |
+| Duplicate-send guard | Possible by recording before sending | None | None | None | None | None |
+| Unresolved rows | Sweep needed | None | None | None | None | None |
+| Consistency | Single store | Self-healing | Manual backfill | Self-healing | Self-healing within retention | Single store, no raw archive |
+| Freshness | Immediate | Seconds to minutes | Seconds | Buffer interval (1–15 min) | Seconds | Seconds |
+| Things to manage | Instance · sweep · purge · deletion pipeline | S3 · SQS · Lambda | S3 · SQS · Lambda · SNS | S3 · SQS · Lambda · Firehose | Log stream · Firehose · Lambda · S3 | Analytics DB · queue in front of loading |
+| What cost scales with | Instance size and uptime | Object count | Object count and publish count | Data volume (5KB rounding) | Uptime and data volume | Analytics DB ingest and storage volume |
+
+The cost ranking changes depending on where volume grows. With few objects, serial S3 is cheaper than the relational DB, which is billed for as long as it is running. When single-recipient sends pile up and the object count grows, PUT charges make up most of the bill, and inserting Firehose in that range cuts the object count down to the number of buffer flushes. The relational DB has to grow its instance as volume grows. A log stream, like the relational DB, carries a floor charge for as long as it is on, so the lower the volume, the worse it fares. Writing straight to an analytics DB removes the charges of the intermediate steps, but ties the whole cost to that one analytics DB's pricing model.
 
 ### Choosing where to store history
 
-None of the five always wins. Choose by how closely history must be tied to sending, how quickly consumers need to see it, and where volume grows.
+None of the six always wins. Hold up how closely history must be tied to sending, how quickly consumers need to see it, and where volume grows, and the options worth examining narrow down.
 
-- <strong>If history is a precondition of sending, or you must query it right after sending, a relational DB fits.</strong> What you gain is recording before sending, which blocks even duplicate sends. What you give up is a sweep, one more instance, and re-loading for analytics.
-- <strong>If consumers are after-the-fact analysis and the original and the analysis tables must always agree, serial S3 fits.</strong> What you gain is that S3 alone is the source, so it catches up by itself even when it falls behind. What you give up is seconds to minutes of delay, and the lack of a pre-send guard. You have to accept duplicate sends in the rare case where a worker dies after the call but before recording the result.
-- <strong>If you need to see failure rates within seconds, SNS fan-out fits.</strong> What you gain is freshness. What you give up is that a person has to backfill when the two paths diverge.
-- <strong>If many single-recipient sends push up the PUT bill, insert Firehose in front.</strong> What you gain is cost. What you give up is a delay of one buffer interval and files that cannot be split per group. Serial or fan-out, only the front gets swapped, so it is not too late to add it once volume grows.
-- <strong>If you need freshness within seconds and self-healing together, make a log stream the source.</strong> What you gain is splitting into fan-out while a stalled path still catches up on its own. What you give up is a charge that runs even when nobody is sending, and a backfill that is still needed for outages longer than the retention period.
+- <strong>If history is a precondition of sending, or you must query it right after sending, you can consider a relational DB.</strong> What you gain is recording before sending, which blocks even duplicate sends. What you give up is a sweep, one more instance, and re-loading for analytics.
+- <strong>If consumers are after-the-fact analysis and the original and the analysis tables must always agree, serial S3 is worth a look.</strong> What you gain is that S3 alone is the source, so it catches up by itself even when it falls behind. What you give up is seconds to minutes of delay, and the lack of a pre-send guard. You have to accept duplicate sends in the rare case where a worker dies after the call but before recording the result.
+- <strong>If you need to see failure rates within seconds, SNS fan-out is a candidate.</strong> What you gain is freshness. What you give up is that a person has to backfill when the two paths diverge.
+- <strong>If many single-recipient sends push up the PUT bill, you can consider inserting Firehose in front.</strong> What you gain is cost savings. What you give up is a delay of one buffer interval and files that cannot be split per group. Serial or fan-out, only the front gets swapped, so it is not too late to add it once volume grows.
+- <strong>If you need freshness within seconds and self-healing together, making a log stream the source is worth exploring.</strong> What you gain is splitting into fan-out while a stalled path still catches up on its own. What you give up is a charge that runs even when nobody is sending, and a backfill that is still needed for outages longer than the retention period.
+- <strong>If you already have an analytics DB and do not need to keep the original separately, writing straight to it is also a candidate.</strong> What you gain is the fewest steps and second-level freshness. What you give up is having no original to return to, and the queue you end up needing to batch writes.
 
 ### Two options that did not make the table
 
-<strong>The analysis platform's managed ingestion service</strong> keeps everything up to S3 and delegates periodic loads to it. Zero lines of code and almost no cost. But because it loads files as they are, it cannot flatten the nested structure settled on earlier into two tables, so it fails one of the conditions the design set. A loading delay of at least 15 minutes, and platform-side configuration that requires knowing AWS, also have to be factored in. If your events have no nesting, this is the cheapest and simplest answer.
+<strong>The analysis platform's managed ingestion service</strong> keeps everything up to S3 and delegates periodic loads to it. Zero lines of code and almost no cost. But because it loads files as they are, it cannot flatten the nested structure settled on earlier into two tables, so it fails one of the conditions the design set. A loading delay of at least 15 minutes, and platform-side configuration that requires knowing AWS, also have to be factored in. If your events have no nesting, this may be the cheapest and simplest path.
 
-<strong>Caching over the external API's query API</strong> inherits the problems listed earlier as they are. It stays bound by the retention period and the query limit, and thrown calls have no history on the other side to begin with. For simple point lookups, though, such as showing one user's recent sends, this side actually does better. The analysis platform charges in proportion to query volume, so backing a frequently opened screen with scans is waste. The two have different roles and do not replace each other.
+<strong>Caching over the external API's query API</strong> inherits the problems listed earlier as they are. It stays bound by the retention period and the query limit, and thrown calls have no history on the other side to begin with. For simple point lookups, though, such as showing one user's recent sends, this side may actually do better. The analysis platform charges in proportion to query volume, so backing a frequently opened screen with scans is waste. The two have different roles and do not replace each other.
 
 ## Where to receive delivery results
 
-Decision 2 settled that delivery results arrive by webhook and are recorded as separate events. What remains is the receiving side. Where everything so far was a flow we send outward, a webhook is inbound, with the external API calling us. An HTTP endpoint has to be opened.
+As seen in decision 2, a delivery result is a separate event the external API reports much later via webhook. What remains is the receiving side. Where everything so far was a flow we send outward, a webhook is inbound, with the external API calling us. An HTTP endpoint has to be opened.
 
-Start with the workload's shape. It is <strong>low-volume and spiky</strong>, near-silent normally and then a burst right after a bulk send. And the external API resends the same result if it gets no response. That means duplicates can arrive, but by decision 3's principle they are filtered at the history layer, so the receiver does not have to care. The receiver's job narrows to three things: validate the request, keep only terminal statuses and drop intermediate ones, and return 200 immediately and hand off loading asynchronously.
+Start with the workload's shape. It is <strong>low-volume and spiky</strong>, near-silent normally and then a burst right after a bulk send. And the external API resends the same result if it gets no response. That means duplicates can arrive, but if you chose in decision 3 to filter at the final history, they are filtered at the history layer, so the receiver does not have to care. The receiver's job narrows to three things: validate the request, keep only terminal statuses and drop intermediate ones, and return 200 immediately and hand off loading asynchronously.
 
-The destination already exists. Put validated, filtered events into the history S3, and the pipeline built above takes it from there as it is. This is what the design with S3 as the single source brings. <strong>One more inflow changes nothing downstream.</strong> So all that is weighed is the front, from HTTPS to S3, and as seen above, Firehose can be inserted if buffering is needed.
+The destination already exists. Put validated, filtered events into the storage chosen in the previous section, and the path already built takes it from there as it is. The pictures below are drawn for the case with S3 as the source. With a single source, <strong>one more inflow changes nothing downstream.</strong> So all that is weighed is the front, from HTTPS to the storage. As seen above, Firehose can be inserted if buffering is needed. The candidates are framed as categories of where to receive, with AWS examples as in the previous section.
 
-### 1. From the ALB you already use to the application
+### 1. Receive in service code
 
 ![External API webhooks entering through the shared ALB's IP target group straight to worker pods in the cluster, where the pod validates and filters, then loads into the history S3 through a buffer.](../../../assets/blog/bullmq-notification-part-3-delivery-history/webhook-receiver/alb-application.svg)
 
@@ -363,7 +390,9 @@ Receive webhooks in plain service code too. The ALB routes straight to pods in t
 
 In exchange, spikes contend with the service for resources. Webhooks surge exactly right after a bulk send, when the workers are busy too, and until HPA scales out, they share node CPU. This option fits when webhook handling needs the service's code and data, or when you do not want more managed pieces.
 
-### 2. From the ALB you already use to Lambda
+### 2. Receive with a serverless function
+
+In this structure, a serverless function outside the service does the receiving. Built on AWS, it looks like this.
 
 ![External API webhooks entering the existing shared ALB and forwarding to a Lambda target group, where Lambda validates and filters, then loads into the history S3 through a buffer. Traffic never enters the EKS cluster.](../../../assets/blog/bullmq-notification-part-3-delivery-history/webhook-receiver/alb-lambda.svg)
 
@@ -371,7 +400,9 @@ Keep the ALB and swap the target from pods to Lambda. <strong>Traffic never ente
 
 What it gives up is ownership that spans two sides. Routing rules are managed as Kubernetes Ingress annotations and the Lambda as IaC, so the boundary is split across two places. This option fits when you already have an ALB in use and want to isolate the receive load from service resources.
 
-### 3. Receive through API Gateway
+### 3. Receive from a managed gateway straight into a queue
+
+This structure receives with nothing but a managed gateway and a queue. Built on AWS, it looks like this.
 
 ![External API webhooks entering an API Gateway HTTP API and stacking straight into a queue through the SQS integration, then Lambda pulls batches, validates and filters, and loads them into the history S3, joining the existing pipeline.](../../../assets/blog/bullmq-notification-part-3-delivery-history/webhook-receiver/apigw.svg)
 
@@ -381,7 +412,7 @@ In exchange, validation moves behind the queue. A request with a bad signature s
 
 ### 4. Pull from a result lookup API instead of webhooks
 
-The three options above all wait for the external API to tell us. We can flip the direction and go ask. If the external API offers a result lookup API, the premise from decision 2, receiving results by webhook, is open to a second look. On a set interval, gather the messages whose delivery result is still unknown, ask the lookup API, and put only the terminal results into the history S3. Everything after that is the same as in the three options above.
+The three options above all wait for the external API to tell us. We can flip the direction and go ask. If the external API offers a result lookup API, the premise from decision 2, receiving results by webhook, is open to a second look. On a set interval, gather the messages whose delivery result is still unknown, ask the lookup API, and put only the terminal results into the history store. Everything after that is the same as in the three options above.
 
 With webhooks and pulling drawn one above the other, the arrows flip direction and the pulling side gains a list of what to ask about.
 
@@ -401,10 +432,10 @@ This option fits when opening an inbound endpoint is hard or the external API do
 
 In the three webhook options a single webhook costs little, so cost is not decisive. The axes that split them are <strong>who absorbs the spike</strong> (pods, Lambda concurrency, or the queue) and where the management points appear. Pulling sits outside these axes. It creates no spike, but takes on the list of what to ask and the lookup limit instead.
 
-- <strong>If validation needs the service's code and data, receive in the application.</strong> What you gain is using the existing deployment and observability as they are. What you give up is taking the spike right after a bulk send together with the workers.
-- <strong>If you have an ALB in use and want to isolate the receive load, receive with Lambda.</strong> What you gain is handling it outside the cluster. What you give up is a management boundary split across two places.
-- <strong>If there is no infrastructure to reuse, receive through API Gateway.</strong> What you gain is no compute at ingestion time and a queue that absorbs the spike. What you give up is validation moving behind the queue.
-- <strong>If opening an endpoint is hard or there are no webhooks, pull from the result lookup API.</strong> What you gain is having no place to receive and no spike. What you give up is the list of what to ask, the lookup limit, and a delay of one polling interval.
+- <strong>If validation needs the service's code and data, you can consider receiving in service code.</strong> What you gain is using the existing deployment and observability as they are. What you give up is taking the spike right after a bulk send together with the workers.
+- <strong>If you have a load balancer in use and want to isolate the receive load, a serverless function is a candidate.</strong> What you gain is handling it outside the cluster. What you give up is a management boundary split across two places.
+- <strong>If there is no infrastructure to reuse, receiving from a managed gateway into a queue is worth a look.</strong> What you gain is no compute at ingestion time and a queue that absorbs the spike. What you give up is validation moving behind the queue.
+- <strong>If opening an endpoint is hard or there are no webhooks, pulling from the result lookup API is another way.</strong> What you gain is having no place to receive and no spike. What you give up is the list of what to ask, the lookup limit, and a delay of one polling interval.
 
 If you receive by webhook, whichever path you choose, something has to be sorted out first. <strong>Webhooks arrive per account.</strong> Results of sends that left outside the system, that is, sends made by hand from the console or through external tool integrations, arrive at the same endpoint too. A result with no history to match piles up only as an orphan row with no content. Part 2 weighed ways to divide the limit when several parties share an account, and history carries the same problem. Bringing the send paths together into the system comes first.
 
@@ -412,9 +443,9 @@ If you receive by webhook, whichever path you choose, something has to be sorted
 
 Part 3 broke "where to store delivery history" into three questions.
 
-- <strong>When and in what shape to record history</strong> — whether history is a precondition of sending is the first thing to settle. If it is not, cut it from sending, write once after the result is finalized, and filter duplicates at the final history.
-- <strong>Where to store history</strong> — if you need a pre-send guard and immediate reads, use a relational DB, and if after-the-fact analysis is the center, make S3 the source. Add SNS if you need freshness, and Firehose if many single-recipient sends drive up cost. If you need freshness and self-healing together, make a log stream the source.
-- <strong>Where to receive delivery results</strong> — choose by who absorbs the spike and where the management points appear. If opening an endpoint is hard, pull from the result lookup API, and if you receive by webhook, bring the send paths together first.
+- <strong>When and in what shape to record history</strong> — whether history is a precondition of sending is the first thing to settle. If it is not, you can consider cutting it from sending, writing once after the result is finalized, and filtering duplicates at the final history. Which side you choose changes the conditions placed on the storage.
+- <strong>Where to store history</strong> — if you need a pre-send guard and immediate reads, a relational DB is worth a look, and if after-the-fact analysis is the center, so is making S3 the source. If you need freshness, you can add SNS, and if many single-recipient sends drive up cost, Firehose. If you need freshness and self-healing together, a log stream is a candidate, and if you do not need to keep the original separately, so is writing straight to an analytics DB.
+- <strong>Where to receive delivery results</strong> — weigh who absorbs the spike against where the management points appear. If opening an endpoint is hard, pulling from the result lookup API is another way. If you receive by webhook, bringing the send paths together first means fewer orphan rows.
 
 With the problem and the design drawn first, picking the storage becomes, if anything, mechanical. Hold the conditions up one by one and the candidates narrow by themselves. Pick the storage first, on the other hand, and the history model gets pulled toward whatever that storage does well.
 
@@ -431,3 +462,7 @@ The design decisions themselves hang on conditions, of course. <strong>Are sendi
 - [Amazon SNS now supports message payloads up to 1 MiB](https://aws.amazon.com/about-aws/whats-new/2026/09/amazon-sns-1mib-support/)
 - [MySQL `innodb_flush_log_at_trx_commit`](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit)
 - [MySQL Partitioning Keys, Primary Keys, and Unique Keys](https://dev.mysql.com/doc/refman/8.4/en/partitioning-limitations-partitioning-keys-unique-keys.html)
+- [Amazon Kinesis Data Streams - Change the data retention period](https://docs.aws.amazon.com/streams/latest/dev/kinesis-extended-retention.html)
+- [AWS Lambda - Processing Kinesis Data Streams](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html)
+- [Amazon Kinesis Data Streams pricing](https://aws.amazon.com/kinesis/data-streams/pricing/)
+- [ClickHouse - Selecting an insert strategy](https://clickhouse.com/docs/best-practices/selecting-an-insert-strategy)

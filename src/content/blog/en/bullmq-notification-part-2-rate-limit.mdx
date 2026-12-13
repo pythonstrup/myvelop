@@ -57,7 +57,7 @@ Its weak spot is the edge in the figure above. Even if each window stays at 100,
 <details>
 <summary>How BullMQ's limiter counts</summary>
 
-BullMQ raises the queue's counter with `INCR` when a job moves from waiting to active. Only when the counter becomes 1, that is, for the first job in a window, does it set an expiry of `duration` with `PEXPIRE`. It is a fixed window that starts not on the clock's five-second marks but at the moment the first job comes in. A failed job that is retried moves to active again, so a retry also counts as one.
+BullMQ raises the queue's counter with `INCR` when a job moves from waiting to active. Only when the counter becomes 1, that is, for the first job in a window, does it set an expiry of `duration` with `PEXPIRE`. BullMQ's limiter is a fixed window that starts not on the clock's five-second marks but at the moment the first job comes in. A failed job that is retried moves to active again, so a retry also counts as one.
 
 </details>
 
@@ -103,7 +103,7 @@ The real cost is that you have to build it yourself. If your queue's limiter is 
 
 A sliding window can also be approximated with two numbers. Keep only the counts for the previous window and the current one, multiply the previous window's count by the fraction that still overlaps, and add it to the current window's count. Cloudflare, which uses this approach, analyzed 400 million requests and reported that 0.003% were wrongly allowed or blocked.
 
-This approximation assumes requests came in evenly across the previous window. If 100 were packed at the end of the previous window, then 0.5 seconds into the current window the previous window counts as 90, so 10 more go out. The actual last five seconds hold 110. Where there are many keys, this much error is a fair price for the memory saved, but for a notification server that has to hold one account's limit precisely, keeping timestamps is the better choice.
+This approximation assumes requests came in evenly across the previous window. If 100 were packed at the end of the previous window, then 0.5 seconds into the current window the previous window counts as 90, so 10 more go out. The actual last five seconds hold 110. Where there are many keys, you can accept this much error in exchange for the memory saved, but for a notification server that has to hold one account's limit precisely, keeping timestamps is worth weighing too.
 
 </details>
 
@@ -122,14 +122,14 @@ Let's follow both settings through a burst that built up after a quiet spell, wa
 
 <TokenBucketDemo lang="en" client:visible />
 
-The bigger the bucket, the more the average has to come down. If the external API states its limit in bucket form from the start, such as "20 per second, bursts of up to 30," you can carry those numbers over as they are, so this approach fits best.
+The bigger the bucket, the more the average has to come down. If the external API states its limit in bucket form from the start, such as "20 per second, bursts of up to 30," you can carry those numbers over as they are, so it fits this approach especially well.
 
 It stores two things: the number of tokens left and the time of the last refill.
 
 <details>
 <summary>Bucket-style implementations</summary>
 
-Nginx's `limit_req` limits requests with the leaky bucket method. redis-cell is a Redis module that provides GCRA, a variant of the leaky bucket, as a single `CL.THROTTLE` command. It takes the maximum burst, the count per period, and the period as arguments, and since the limit is passed on every call, it can be changed while running. GCRA records the theoretical arrival time at which the next request may come in, and reads and updates that time on every request.
+Nginx's `limit_req` limits requests with the leaky bucket method. redis-cell is a Redis module that provides GCRA, a variant of the leaky bucket, as a single `CL.THROTTLE` command. It takes the maximum burst, the count per period, and the period as arguments on every call, so the limit can be changed while running. GCRA records the theoretical arrival time at which the next request may come in, and reads and updates that time on every request.
 
 </details>
 
@@ -147,12 +147,12 @@ This option fits when the external API states its limit in bucket form, or when 
 
 ### Choosing how to count
 
-None of the four always wins. Choose by how much you know about how the other side counts, and how much of the limit you can afford to leave unused.
+None of the four always wins. Weighing how much you know about how the other side counts, and how much of the limit you can afford to leave unused, narrows down the candidates.
 
--   <strong>If your send volume stays under half the limit, a fixed window is enough.</strong> What you gain is using the limiter the queue provides as it is. What you give up is that the per-window limit has to be cut in half to keep from overflowing at the edges.
--   <strong>If you do not want to replace the limiter you already use, slice the window and calculate a lower per-window limit.</strong> What you gain is that one setting does it. What you give up is 10–20% of the limit.
--   <strong>If you do not know how the other side counts but need to use the limit to the full, a sliding window fits.</strong> What you gain is respecting the limit no matter where the other side's edges fall. What you give up is building and maintaining the limiter and the logic that pushes jobs back yourself.
--   <strong>If the limit is stated in bucket form or bursts have to be cleared quickly, a token bucket fits.</strong> What you gain is sending a burst right away, up to the bucket size. What you give up is that the average has to come down as much as the bucket grows.
+-   <strong>If your send volume stays under half the limit, a fixed window may be enough.</strong> What you gain is using the limiter the queue provides as it is. What you give up is that the per-window limit has to be cut in half to keep from overflowing at the edges.
+-   <strong>If you do not want to replace the limiter you already use, you can consider slicing the window and calculating a lower per-window limit.</strong> What you gain is that one setting does it. What you give up is 10–20% of the limit.
+-   <strong>If you do not know how the other side counts but need to use the limit to the full, a sliding window is worth a look.</strong> What you gain is respecting the limit no matter where the other side's edges fall. What you give up is building and maintaining the limiter and the logic that pushes jobs back yourself.
+-   <strong>If the limit is stated in bucket form or bursts have to be cleared quickly, a token bucket is a candidate.</strong> What you gain is sending a burst right away, up to the bucket size. What you give up is that the average has to come down as much as the bucket grows.
 
 ## How to back off when the limit is exceeded
 
@@ -257,10 +257,10 @@ With only one account, as in the earlier example, pausing per account is the sam
 
 You do not have to pick only one of the four. You can mix them, for example by pausing the queue and starting at a lower rate when it reopens. Which one to build on depends on how often 429s come, and why.
 
--   <strong>If 429s come rarely, one or two at a time, resending only the failed jobs is enough.</strong> What you gain is using the queue's default retries as they are. What you give up is that when 429s bunch up, rejections keep coming and the retry count drops fast.
--   <strong>If the queue serves only one account and a 429 blocks the whole window, pause the whole queue.</strong> What you gain is that rejections end at one. What you give up is that urgent sends wait too.
--   <strong>If one queue sends to several accounts, narrow the pause to the account.</strong> What you gain is that the other accounts' sends keep going out. What you give up is having to build a structure that counts and pauses per account.
--   <strong>If you do not know the share that is left or it changes often, lower the rate on your own.</strong> What you gain is following the limit as it changes. What you give up is finding the limit by taking 429s, and not using the whole limit in the meantime.
+-   <strong>If 429s come rarely, one or two at a time, resending only the failed jobs may be enough.</strong> What you gain is using the queue's default retries as they are. What you give up is that when 429s bunch up, rejections keep coming and the retry count drops fast.
+-   <strong>If the queue serves only one account and a 429 blocks the whole window, pausing the whole queue is a candidate.</strong> What you gain is that rejections end at one. What you give up is that urgent sends wait too.
+-   <strong>If one queue sends to several accounts, narrowing the pause to the account is worth trying.</strong> What you gain is that the other accounts' sends keep going out. What you give up is having to build a structure that counts and pauses per account.
+-   <strong>If you do not know the share that is left or it changes often, you can consider lowering the rate on your own.</strong> What you gain is following the limit as it changes. What you give up is finding the limit by taking 429s, and not using the whole limit in the meantime.
 
 Whichever you choose, some sends never make it out. Suppose the external API did not respond for 30 minutes. If jobs that used up their retries are deleted right away, the record of whom to resend to disappears with them. Keep failed jobs for a set period, and once the external API is back, you can pick out only the failures and enqueue them again. BullMQ lets you give `removeOnFail` a retention period, and SQS supports redrive, which moves messages that piled up in a dead-letter queue back to the original queue.
 
@@ -287,7 +287,7 @@ If each service uses its own account, each gets its own limit. Each puts its own
 
 The reasons an account cannot be split usually lie in contracts and cost rather than technology. The sender profile may be tied to the account, pricing may be per account so that splitting raises the unit cost, or templates may already have been approved under that account. It also remains true that when one side is idle, the other cannot use its share.
 
-This option fits when contracts and pricing allow the account to be split. If that condition holds, it is worth considering before the other three.
+This option fits when contracts and pricing allow the account to be split. If that condition holds, there is nothing to share, so it is simpler than the other three.
 
 ### 2. Allocate the limit
 
@@ -297,7 +297,7 @@ For the sum to hold, both services have to meet the conditions from the first qu
 
 Fixed shares are a cost too. Even while the other service is idle, we send only 60. When a 429 happens, telling who went over means matching up the two services' logs.
 
-This option fits when the two services cannot share any infrastructure and can only agree. In that case, set each share a little low, and let rate lowering from the second question absorb the remaining error.
+This option fits when the two services cannot share any infrastructure and can only agree. In that case, set each share a little low, and rate lowering from the second question can absorb the remaining error.
 
 ### 3. Share the counter
 
@@ -338,17 +338,17 @@ This option fits when the account cannot be split, and you want to decide not on
 
 The four are in order of how much is shared. The more you share, the more precisely you respect the limit and the more of the unused share you can use, but the more tightly the two services are tied to each other.
 
--   <strong>If contracts and pricing allow it, split the account.</strong> What you gain is that there is nothing to share. What you give up is that neither side can use the other's unused share.
--   <strong>If nothing can be shared, allocate the limit and leave headroom.</strong> What you gain is starting with nothing but an agreement. What you give up is any way to confirm that the other side keeps to its share. Pair it with rate lowering and you can absorb the remaining error.
--   <strong>If both reach the same store and each wants to keep its own send path, share the counter.</strong> What you gain is holding the limit with a single number while leaving the send paths as they are. What you give up is that the counting method has to match and there is no priority.
--   <strong>If priority and backing off also have to be decided in one place, share the send worker.</strong> What you gain is extending the delivery that Part 1 gathered inside one service beyond the service. What you give up is that the worker becomes a point of failure for both services, and the responsibility for running it has to be divided.
+-   <strong>If contracts and pricing allow it, you can consider splitting the account.</strong> What you gain is that there is nothing to share. What you give up is that neither side can use the other's unused share.
+-   <strong>If nothing can be shared, what remains is allocating the limit and leaving headroom.</strong> What you gain is starting with nothing but an agreement. What you give up is any way to confirm that the other side keeps to its share. Pair it with rate lowering and you can absorb the remaining error.
+-   <strong>If both reach the same store and each wants to keep its own send path, sharing the counter is worth a look.</strong> What you gain is holding the limit with a single number while leaving the send paths as they are. What you give up is that the counting method has to match and there is no priority.
+-   <strong>If priority and backing off also have to be decided in one place, sharing the send worker is a candidate.</strong> What you gain is extending the delivery that Part 1 gathered inside one service beyond the service. What you give up is that the worker becomes a point of failure for both services, and the responsibility for running it has to be divided.
 
 ## Wrapping up
 
 Part 2 broke "how to respect the external API's limit" into three questions.
 
--   <strong>How to count the limit</strong> — the less you know about how the other side counts and the more you need to use the limit to the full, the further you move from a fixed window toward a sliding window.
--   <strong>How to back off when the limit is exceeded</strong> — if 429s are rare, resend only the failed jobs; if the whole window is blocked, pause the queue; if the queue sends to several accounts, pause only that account; if you do not know the share that is left, lower the rate.
+-   <strong>How to count the limit</strong> — the less you know about how the other side counts and the more you need to use the limit to the full, the more reason there is to look at a sliding window over a fixed window.
+-   <strong>How to back off when the limit is exceeded</strong> — if 429s are rare, resending only the failed jobs may be enough, and if the whole window is blocked, pausing the queue may be. If the queue sends to several accounts, pausing only the account that got the 429 becomes a candidate, and if you do not know the share that is left, so does lowering the rate.
 -   <strong>How to divide the limit when several services share one account</strong> — how much the two services can share decides the answer.
 
 In all three questions, what you know about the external API changed the answer: how it counts, whether it tells you how long to wait, and who else uses the same account. What a limiter holds to is the number we count. Start by writing down where it parts ways with the number the external API counts.
