@@ -1,5 +1,7 @@
 import { basename } from 'node:path';
 import { type CollectionEntry, getCollection } from 'astro:content';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { toString } from 'mdast-util-to-string';
 import noteDatesJson from '../data/note-dates.json';
 
 export type Note = CollectionEntry<'notes'>;
@@ -110,13 +112,15 @@ export function notesFeedInfo(lang: NoteLang) {
 	};
 }
 
-/** 본문 첫 문단을 메타 설명으로 쓴다. 위키링크 괄호와 강조 기호만 벗긴다. */
+/**
+ * 본문 첫 블록의 글자만 메타 설명으로 쓴다. 노트 페이지, 노트 RSS, /llms.txt가 함께 쓴다.
+ * 인용·강조·링크 같은 문법 기호는 파서가 벗기고, 줄바꿈은 공백으로 접는다.
+ * 위키링크는 파서가 모르는 문법이라 먼저 제목만 남긴다.
+ */
 export function noteDescription(note: Note) {
-	const paragraph = (note.body ?? '').trim().split(/\n\s*\n/)[0] ?? '';
-	return paragraph
-		.replace(WIKILINK, (_, title: string, alias?: string) => (alias ?? title).trim())
-		.replace(/[*_`]/g, '')
-		.slice(0, 160);
+	const body = (note.body ?? '').replace(WIKILINK, (_, title: string, alias?: string) => (alias ?? title).trim());
+	const first = fromMarkdown(body).children[0];
+	return (first ? toString(first) : '').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 /** 이 노트를 `[[제목]]`으로 참조하는 다른 노트들. 같은 언어 안에서만 찾는다. */

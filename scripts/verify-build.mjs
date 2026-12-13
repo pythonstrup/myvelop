@@ -522,8 +522,29 @@ async function verifyNotesRss() {
 async function verifyLlms(postNames) {
 	const text = await readFile(join(dist, 'llms.txt'), 'utf8');
 	if (!text.startsWith('# pythonstrup\n')) fail('dist/llms.txt: missing site heading');
-	if (!text.includes('## English posts') || !text.includes('## Korean posts')) {
-		fail('dist/llms.txt: missing a language section');
+	// 언어마다 시작 글로 열고 노트로 닫는다. 그 사이는 홈의 주제 허브와 나머지 글이다.
+	for (const heading of [
+		'## Start here (English)',
+		'## Other posts (English)',
+		'## Notes (English)',
+		'## 여기서 시작 (한국어)',
+		'## 그 밖의 글 (한국어)',
+		'## 노트 (한국어)',
+	]) {
+		if (!text.includes(`\n${heading}\n`)) fail(`dist/llms.txt: missing section "${heading}"`);
+	}
+	// 노트 URL은 퍼센트 인코딩되어 있으므로 경로를 풀어서 노트 페이지 목록과 맞춘다.
+	const links = new Set(
+		[...text.matchAll(/\]\((https:\/\/[^)\s]+)\)/g)].map(([, raw]) => {
+			const url = new URL(raw);
+			return `${url.origin}${decodeURIComponent(url.pathname)}`;
+		}),
+	);
+	for (const lang of ['en', 'ko']) {
+		const index = lang === 'en' ? 'https://pythonstrup.com/notes/' : 'https://pythonstrup.com/ko/notes/';
+		for (const url of [index, ...(await notePageUrls(lang))]) {
+			if (!links.has(url)) fail(`dist/llms.txt: missing note ${url}`);
+		}
 	}
 	for (const lang of ['en', 'ko']) {
 		const prefix = lang === 'en' ? '/blog' : '/ko/blog';

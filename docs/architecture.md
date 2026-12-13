@@ -18,7 +18,7 @@ pythonstrup은 Astro 7로 빌드하는 정적 다국어 블로그다. 서버 런
 | 소개 | `/about/` | `/ko/about/` | `AboutPortfolio.astro` |
 | 글 RSS | `/rss.xml` | `/ko/rss.xml` | `src/lib/rss.ts`, `src/pages/**/rss.xml.js` |
 | 노트 RSS | `/notes/rss.xml` | `/ko/notes/rss.xml` | `src/lib/rss.ts`, `src/pages/**/notes/rss.xml.js` |
-| LLM용 안내 | `/llms.txt` | 같은 파일에 두 언어의 글을 담는다 | `src/pages/llms.txt.ts` |
+| LLM용 안내 | `/llms.txt` | 같은 파일에 두 언어의 글을 담는다. 언어마다 홈의 시작 글, 주제별 연재, 그 밖의 글, 노트 순서로 묶는다 | `src/pages/llms.txt.ts` |
 | 오류 안내 | `/404/` | `/ko/404/` | `NotFound.astro` |
 
 영어가 기본 언어이고 한국어만 `/ko` 접두사를 쓴다. 글 목록은 `pubDate` 내림차순이며 한 페이지에 다섯 개, 홈에는 최신 세 개를 표시한다. 홈은 그 세 개 외에, 직접 고른 시작 글과 연재로 묶인 주제, 최근 노트를 함께 보여 준다. 시작 글 목록은 `src/data/home.ts`의 `startHereSlugs`다.

@@ -1,5 +1,6 @@
 // Homepage copy and the hand-kept first-visit list.
 // Topic hubs name series that already exist. They do not invent a theme.
+// /llms.txt groups its post list by the same start-here list and topic hubs.
 
 import { LLM_GATEWAY_GUIDE_PATH } from './llm-gateway-guide';
 
