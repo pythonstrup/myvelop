@@ -2,7 +2,7 @@
 title: "Designing a Notification Server, Part 1 - Where to Hand Off Delivery"
 description: "Calling the messaging API wherever a notification is needed scatters rate limits, scheduling, and failure tracking. Part 1 weighs where to hand off delivery."
 pubDate: "2026-05-18T23:35:46+09:00"
-updatedDate: "2026-11-22T21:00:00+09:00"
+updatedDate: "2026-12-13T21:00:00+09:00"
 socialImage: "../../../assets/blog/notification-server-part-1-delegating-delivery/og.png"
 tags: ["architecture", "queue", "redis"]
 series: "Designing a Notification Server"
@@ -180,12 +180,12 @@ Here is what survives when the server dies right after the commit, comparing enq
 
 ### Choosing how to hand off
 
-None of the four always wins. The answer depends on how many servers you run and whether you can afford to lose even one request.
+How to hand off depends on how many servers you run and whether you can afford to lose even one request.
 
--   <strong>If you run a single-server monolith and send far below the limit, a shared module is enough.</strong> What you gain is that there is nothing new to operate. What you give up is the limit as soon as servers are added, and every change to the module means redeploying every service that uses it.
--   <strong>If callers need the result right away and can each own their retries, a send server API fits.</strong> What you gain is the send logic and the limit in one place, with results right away. What you give up is that the external API's latency and outages spread to callers, and every service needs its own retries and failure compensation for rejected requests.
--   <strong>If notifications that must never be lost, such as payment results, are the core, the outbox fits.</strong> What you gain is that the sign-up and the send request commit in one transaction, leaving no gap. What you give up is that you build locking, retry intervals, cleanup, and a limit shared across workers on top of a table, and the production DB takes the polling load.
--   <strong>If you run several servers and need delayed sends, retries, and a shared limit, a message queue comes closest.</strong> What you gain is that the queue provides these out of the box. What you give up is a new piece of infrastructure and the gap between commit and enqueue. That gap can be closed with a batch job that periodically finds sends that should have gone out but did not, and enqueues them again.
+-   <strong>If you run a single-server monolith and send far below the limit, a shared module may be enough.</strong> What you gain is that there is nothing new to operate. What you give up is the limit as soon as servers are added, and every change to the module means redeploying every service that uses it.
+-   <strong>If callers need the result right away and can each own their retries, you can consider a send server API.</strong> What you gain is the send logic and the limit in one place, with results right away. What you give up is that the external API's latency and outages spread to callers, and every service needs its own retries and failure compensation for rejected requests.
+-   <strong>If notifications that must never be lost, such as payment results, are the core, the outbox is a candidate.</strong> What you gain is that the sign-up and the send request commit in one transaction, leaving no gap. What you give up is that you build locking, retry intervals, cleanup, and a limit shared across workers on top of a table, and the production DB takes the polling load.
+-   <strong>If you run several servers and need delayed sends, retries, and a shared limit, a message queue is worth a look.</strong> What you gain is that the queue provides these out of the box. What you give up is a new piece of infrastructure and the gap between commit and enqueue. That gap can be closed with a batch job that periodically finds sends that should have gone out but did not, and enqueues them again.
 
 ## What to build the queue on
 
@@ -360,7 +360,7 @@ Since Kafka 4.2, share groups are a production-ready feature. In a share group, 
 
 </details>
 
-This option fits when notifications start from events already flowing through Kafka. Even then, it is better to keep Kafka as the entry point for events and hand the sending itself to a work queue.
+This option fits when notifications start from events already flowing through Kafka. Even then, you can consider keeping Kafka as the entry point for events and handing the sending itself to a work queue.
 
 ### The five side by side
 
@@ -375,13 +375,13 @@ This option fits when notifications start from events already flowing through Ka
 
 ### Choosing a queue
 
-None of the five always wins either. What you already run and how much you can build yourself decide the answer.
+When choosing a queue, what you already run and how much you can build yourself weigh most.
 
--   <strong>If send volume is modest and the production DB has headroom, a DB table is enough.</strong> What you gain is that there is nothing new to operate and the request shares a transaction with the sign-up. What you give up is polling load on the production DB, plus a shared limit and cleanup that you build yourself.
--   <strong>If you do not want to build delays, retries, priority, and a shared limit yourself, a job queue on Redis comes closest.</strong> What you gain is all four features in the library. What you give up is the work of running Redis as a queue, durability that can lose the last second in a failure, and a commit separate from the sign-up's.
--   <strong>If you run on AWS and cannot afford to operate a queue, SQS is the better fit.</strong> What you gain is that there are no servers to run and messages are kept across multiple Availability Zones. What you give up is the work of filling in bookings beyond 15 minutes, priority, and a shared limit with EventBridge Scheduler, two queues, and a shared counter.
--   <strong>If you already run RabbitMQ, there is little reason to bring in another Redis.</strong> What you gain is a broker that handles priority, redelivery, and dead-lettering. What you give up is wiring retry intervals and a shared limit yourself, plus running a broker cluster.
--   <strong>If notifications start from events already flowing through Kafka, keep Kafka as the entry point and hand the sending to a work queue.</strong> What you gain is a structure in which several services can read and reread the same event. Sending with Kafka alone means building retries, delays, priority, and the limit yourself.
+-   <strong>If send volume is modest and the production DB has headroom, a DB table may be enough.</strong> What you gain is that there is nothing new to operate and the request shares a transaction with the sign-up. What you give up is polling load on the production DB, plus a shared limit and cleanup that you build yourself.
+-   <strong>If you do not want to build delays, retries, priority, and a shared limit yourself, a job queue on Redis is a candidate.</strong> What you gain is all four features in the library. What you give up is the work of running Redis as a queue, durability that can lose the last second in a failure, and a commit separate from the sign-up's.
+-   <strong>If you run on AWS and cannot afford to operate a queue, you can consider SQS.</strong> What you gain is that there are no servers to run and messages are kept across multiple Availability Zones. What you give up is the work of filling in bookings beyond 15 minutes, priority, and a shared limit with EventBridge Scheduler, two queues, and a shared counter.
+-   <strong>If you already run RabbitMQ, keeping it is worth a look.</strong> There is little reason to bring in another Redis. What you gain is a broker that handles priority, redelivery, and dead-lettering. What you give up is wiring retry intervals and a shared limit yourself, plus running a broker cluster.
+-   <strong>If notifications start from events already flowing through Kafka, you can consider keeping Kafka as the entry point and handing the sending to a work queue.</strong> What you gain is a structure in which several services can read and reread the same event. Sending with Kafka alone means building retries, delays, priority, and the limit yourself.
 
 ## How to represent scheduled sends
 
@@ -524,7 +524,7 @@ The weak spots resemble those of delayed jobs.
 -   <strong>Changing one means sending the whole schedule again.</strong> Updating a schedule resets any value missing from the request to its default. Even to change only the time, you have to read the schedule first and send the other values back unchanged.
 -   <strong>The content is frozen at creation.</strong> The message to enqueue is fixed when the schedule is created. Here too, it is safer to include only ids.
 -   <strong>Finished schedules still count against the quota.</strong> One-time schedules remain after they run and count toward the schedule quota, so set them to be deleted when done.
--   <strong>One booking is one API call.</strong> It does not share a transaction with the payment, and the bookings live inside your cloud account. For bulk sends that land at the same time, like a notice, one schedule that wakes a batch job beats a schedule per user.
+-   <strong>One booking is one API call.</strong> It does not share a transaction with the payment, and the bookings live inside your cloud account. For bulk sends that land at the same time, like a notice, one schedule that wakes a batch job is an alternative to a schedule per user.
 
 <details>
 <summary>EventBridge Scheduler quotas and pricing</summary>
@@ -552,12 +552,12 @@ This option fits when you run your send queue on SQS on AWS and need a separate 
 
 ### Choosing how to represent scheduled sends
 
-None of the four is right every time. Choose by who sets and calls off a booking, and whether a person needs to see and edit bookings.
+For bookings, looking first at who sets and calls them off, and whether a person needs to see and edit them, narrows down the candidates.
 
--   <strong>If the send time follows from domain state and a few hours late is fine, a batch that finds targets by condition is the better fit.</strong> What you gain is no cancellation logic and no bookings to store. What you give up is error of up to a batch interval and query load on the production DB, and it cannot hold bookings that state cannot express.
--   <strong>If admins need to see bookings and cancel or change them, a reservation table fits.</strong> What you gain is that finding and editing become a query and a row update, and that bookings can be written in one transaction with the payment. What you give up is the work of building the poller, filtering out duplicates from moving, and cleaning up finished bookings.
--   <strong>If the system sets and calls off bookings and the queue accepts delays that long, delayed jobs in the queue are enough.</strong> What you gain is that there is nothing to build. What you give up is that bookings cannot be found without the job id, and that days' worth of bookings sit in the queue's storage.
--   <strong>If you use SQS on AWS and need bookings further out than 15 minutes, a managed scheduler is the better fit.</strong> What you gain is handing off far-future bookings with nothing to operate. What you give up is finding bookings only by schedule name, resending the whole schedule to change it, and bookings that live inside your cloud account.
+-   <strong>If the send time follows from domain state and a few hours late is fine, a batch that finds targets by condition may be enough.</strong> What you gain is no cancellation logic and no bookings to store. What you give up is error of up to a batch interval and query load on the production DB, and it cannot hold bookings that state cannot express.
+-   <strong>If admins need to see bookings and cancel or change them, a reservation table is a candidate.</strong> What you gain is that finding and editing become a query and a row update, and that bookings can be written in one transaction with the payment. What you give up is the work of building the poller, filtering out duplicates from moving, and cleaning up finished bookings.
+-   <strong>If the system sets and calls off bookings and the queue accepts delays that long, you can consider delayed jobs in the queue.</strong> What you gain is that there is nothing to build. What you give up is that bookings cannot be found without the job id, and that days' worth of bookings sit in the queue's storage.
+-   <strong>If you use SQS on AWS and need bookings further out than 15 minutes, a managed scheduler is worth a look.</strong> What you gain is handing off far-future bookings with nothing to operate. What you give up is finding bookings only by schedule name, resending the whole schedule to change it, and bookings that live inside your cloud account.
 
 Some services mix them: the nightly notice as a batch, admin bookings in a reservation table, and the three-day follow-up as a delayed job. However you mix them, the check right before sending remains. A booking is a decision made in advance, so at the moment of sending you have to ask whether that decision still holds.
 
@@ -565,10 +565,10 @@ Some services mix them: the nightly notice as a batch, admin bookings in a reser
 
 Part 1 broke "where to hand off delivery" into three questions.
 
--   <strong>How to hand off a send request</strong> — the more servers you run and the less you can afford to lose requests, the further you move toward the outbox and a message queue, and either way you need a queue.
--   <strong>What to build the queue on</strong> — what you already run and how much you can build decide the answer, and you build whatever the queue does not provide.
--   <strong>How to represent scheduled sends</strong> — choose by whether a person needs to see and edit bookings or the system sets and calls them off, and either way check again right before sending.
+-   <strong>How to hand off a send request</strong> — the more servers you run and the less you can afford to lose requests, the more weight shifts toward the outbox and a message queue, and either way you need a queue.
+-   <strong>What to build the queue on</strong> — what you already run and how much you can build narrow the candidates, and whatever the queue does not provide you have to fill in yourself.
+-   <strong>How to represent scheduled sends</strong> — you can choose by whether a person needs to see and edit bookings or the system sets and calls them off, and either way you need to check again right before sending.
 
-None of the three questions had a single right answer. How many servers you run, what you already operate, and what you cannot afford to lose change the answer. If you are about to split out a send server, start by writing down those conditions.
+The three questions held up the same scale in different places. On one side is the order you gain by gathering things together; on the other, the cost of tending the place you gathered them in. A shared module brings in nothing new but leaves the limit and retries to each service, while a message queue gathers them in one place but brings in the queue as infrastructure. Scheduling is the same. A batch stores nothing, and a reservation table lets you find and edit bookings at the cost of tending a poller. Which side to weigh down differs from service to service.
 
 [Part 2](/blog/bullmq-notification-part-2-rate-limit) covers how to respect the external API's limit. Even when the worker holds to 100 per five seconds, the external API can still return 429. That happens when the windows we and the external API use to count the limit start at different times, and when the same account is used elsewhere too.
