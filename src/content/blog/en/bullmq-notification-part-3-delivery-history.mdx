@@ -359,7 +359,7 @@ The cost ranking changes depending on where volume grows. With few objects, seri
 
 ### Choosing where to store history
 
-None of the six always wins. Hold up how closely history must be tied to sending, how quickly consumers need to see it, and where volume grows, and the options worth examining narrow down.
+Where to store history narrows down once you hold up, in turn, how closely history must be tied to sending, how quickly consumers need to see it, and where volume grows.
 
 - <strong>If history is a precondition of sending, or you must query it right after sending, you can consider a relational DB.</strong> What you gain is recording before sending, which blocks even duplicate sends. What you give up is a sweep, one more instance, and re-loading for analytics.
 - <strong>If consumers are after-the-fact analysis and the original and the analysis tables must always agree, serial S3 is worth a look.</strong> What you gain is that S3 alone is the source, so it catches up by itself even when it falls behind. What you give up is seconds to minutes of delay, and the lack of a pre-send guard. You have to accept duplicate sends in the rare case where a worker dies after the call but before recording the result.

@@ -147,7 +147,7 @@ This option fits when the external API states its limit in bucket form, or when 
 
 ### Choosing how to count
 
-None of the four always wins. Weighing how much you know about how the other side counts, and how much of the limit you can afford to leave unused, narrows down the candidates.
+How to count depends on how much you know about how the other side counts, and how much of the limit you can afford to leave unused.
 
 -   <strong>If your send volume stays under half the limit, a fixed window may be enough.</strong> What you gain is using the limiter the queue provides as it is. What you give up is that the per-window limit has to be cut in half to keep from overflowing at the edges.
 -   <strong>If you do not want to replace the limiter you already use, you can consider slicing the window and calculating a lower per-window limit.</strong> What you gain is that one setting does it. What you give up is 10–20% of the limit.
@@ -349,9 +349,9 @@ Part 2 broke "how to respect the external API's limit" into three questions.
 
 -   <strong>How to count the limit</strong> — the less you know about how the other side counts and the more you need to use the limit to the full, the more reason there is to look at a sliding window over a fixed window.
 -   <strong>How to back off when the limit is exceeded</strong> — if 429s are rare, resending only the failed jobs may be enough, and if the whole window is blocked, pausing the queue may be. If the queue sends to several accounts, pausing only the account that got the 429 becomes a candidate, and if you do not know the share that is left, so does lowering the rate.
--   <strong>How to divide the limit when several services share one account</strong> — how much the two services can share decides the answer.
+-   <strong>How to divide the limit when several services share one account</strong> — how much the two services can share narrows down the candidates.
 
-In all three questions, what you know about the external API changed the answer: how it counts, whether it tells you how long to wait, and who else uses the same account. What a limiter holds to is the number we count. Start by writing down where it parts ways with the number the external API counts.
+What a limiter holds to is the number we count, while a 429 comes from the number the external API counts. The three questions each pointed at a place where the two numbers part ways: where the windows start at different moments, where the other side's window fills up before we know it, and where someone else uses the same account. The gap cannot be closed completely. What remains is deciding, at each of those places, how much room to leave and how to back off.
 
 [Part 3](/blog/bullmq-notification-part-3-delivery-history) covers where to store the delivery history. Jobs left in the queue are deleted once the set period passes. What was sent, when, to whom, and with what result has to be kept separately, outside the queue.
 
