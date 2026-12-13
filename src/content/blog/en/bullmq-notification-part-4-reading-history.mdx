@@ -1,6 +1,6 @@
 ---
 title: "Designing a Notification Server, Part 4 - How to Read the History You Stored"
-description: "Delivery history stored as JSON on S3 is hard to query. Part 4 weighs serverless queries, a platform load, Parquet, and Iceberg by query rate and freshness."
+description: "JSON history on S3 is hard to query. Part 4 weighs six options, from serverless queries to Parquet, a lookup store, and rollups, by query rate and freshness."
 pubDate: "2026-08-13T21:00:00+09:00"
 updatedDate: "2026-11-22T21:00:00+09:00"
 tags: ["parquet","aws","architecture","s3","duckdb","athena"]
@@ -22,7 +22,7 @@ import SmallFilesDemo from "@/materials/bullmq-notification-part-4-reading-histo
 
 S3 holds a pile of finely split JSON files. What happens if you query them as they are? It is slow. Why it is slow stays the same no matter which option you pick, but when you pay for it differs by option.
 
-This article is that weighing. First it names two obstacles that make the JSON pile hard to read, then it puts four options on top of them. Point a serverless engine such as Athena or BigQuery straight at the files, load an analysis platform properly, convert to Parquet and read that, or put Iceberg on top of the Parquet. There is no right answer, only conditions. Change the conditions and the answer changes with them.
+This article is that weighing. First it names two obstacles that make the JSON pile hard to read, then it puts six options on top of them. Point a serverless engine such as Athena or BigQuery straight at the files, load an analysis platform properly, convert to Parquet and read that, put Iceberg on top of the Parquet, keep point lookups in a store of their own, or build the aggregates ahead of time. There is no right answer, only conditions. Change the conditions and the answer changes with them.
 
 ## What to ask
 
@@ -110,13 +110,13 @@ It may sound odd that the file lives in S3 and yet only part of it is read. It w
 
 ## Now we pick the query layer
 
-Four options against the same three yardsticks. How many things stay on and need tending (always-on infrastructure), when the price the two obstacles create gets paid (the shape of the query cost), and what the most recent moment you can ask about is (freshness).
+Six options against the same three yardsticks. How many things stay on and need tending (always-on infrastructure), when the price the two obstacles create gets paid (the shape of the query cost), and what the most recent moment you can ask about is (freshness).
 
 ### 1. Point a serverless engine at the JSON
 
 Start with the option that builds the least. Define one external table over S3 and query it with a serverless engine such as Athena or BigQuery. No conversion, no pipeline, nothing left running. The `dt=` key is already the Hive partitioning convention, so date conditions work as partition pruning without further work.
 
-The properties are good. <strong>Freshness is the highest of the four.</strong> An object the worker uploaded a moment ago is caught by the next query. The one exception is a new partition when the date rolls over: with Athena you have to run `MSCK REPAIR TABLE` or turn on partition projection for that day to come into view. The `dt=` convention is already in place, so the latter is one line in the table definition. Source and query target are the same files, so the two can never diverge. Backfill does not exist as a concept here.
+The properties are good. <strong>Freshness is the highest of them all.</strong> An object the worker uploaded a moment ago is caught by the next query. The one exception is a new partition when the date rolls over: with Athena you have to run `MSCK REPAIR TABLE` or turn on partition projection for that day to come into view. The `dt=` convention is already in place, so the latter is one line in the table definition. Source and query target are the same files, so the two can never diverge. Backfill does not exist as a concept here.
 
 In exchange, <strong>you pay for both obstacles again on every query.</strong> The cost of enumerating and round-tripping tens of thousands of files, and the cost of reading unwanted columns and parsing every row, starts from scratch each time you ask. In time and in money both. If queries run hundreds of times a day, the structure is one that pays the same price that many times over.
 
@@ -254,17 +254,54 @@ The cost, on the other hand, is certain. Reading requires a query engine, you ha
 
 This option fits when <strong>there are several writers or row-level deletes are frequent</strong>. If personal-data deletion requests arrive several times a day and only rows for a given `user_id` must be erased, Iceberg's row-level delete solves exactly that. Part 3's serial S3 structure absorbs that requirement through lifecycle expiry on the source. The converted copy sits in the same date partition, so the same policy makes it disappear alongside the source. If deletion requests are rare, this is enough.
 
+### 5. Keep point lookups separate
+
+The four options above tried to handle aggregation and point lookups through one path. Yet the query axes laid out at the start split into two kinds. Three are aggregation and bulk scans, and only the CS query is a point lookup that finds one person's history by a single `user_id`. Handling both in one format is why the third option had to weigh sorting and Bloom filters. There is also the path of keeping point lookups alone in a store you search by key.
+
+Taking DynamoDB as an example, make `user_id` the partition key and the send time the sort key. "Notifications this user received" becomes a lookup by one key, and even without a date range it does not sweep the whole retention period. Aggregation stays with one of the options above, as now. The third option said that once queries become frequent enough that sorting and Bloom filters still fall short, it is time to move to the second option; this option sits in between. Leave the aggregation path as it is and split off only the point lookups.
+
+There are two ways to fill it.
+
+-   <strong>Write it in the nightly batch.</strong> When the third option's batch writes Parquet, it puts the same rows into this store too. Nothing new stays on, but you can find only data through yesterday, and today's data is still found in the JSON.
+-   <strong>Load it each time an object is created.</strong> Like Part 3's serial S3 structure, receive the object-created notification and load right away. Sends that just went out are findable too, but it brings back the event chain the third option removed.
+
+What you gain is CS lookups that stay fast however much has piled up. In on-demand mode there is no charge for uptime, only for what you read and write, so it barely trips the always-on infrastructure yardstick.
+
+You give up three things.
+
+-   <strong>The data gains one more copy.</strong> It is a third copy on top of the source JSON and the converted copy. When the three diverge, you refill from the source, and personal-data deletion requests have to reach this copy too. The retention that lifecycle expiry used to handle is matched here with TTL. DynamoDB deletes items past their TTL without consuming write capacity, but does so within a few days of expiry, so in the meantime queries have to filter them out.
+-   <strong>Writes and storage are expensive per row.</strong> One recipient is one item, so even an item under 1 KB uses one write request unit every time it is written. Storage per GB also costs about ten times S3 Standard. Rather than holding all two years, it is better to hold only the period CS actually asks about and leave the rest to Parquet.
+-   <strong>The key decides what you can ask.</strong> It is fast only for questions by `user_id`. Finding by message ID or template needs more indexes, and every other question still goes down the aggregation path.
+
+This option fits when <strong>CS lookups are frequent and often come without a date, but you do not want to move aggregation into an analysis platform too</strong>.
+
+### 6. Build the aggregates ahead of time
+
+If the fifth option split off the point lookups, you can split off aggregation from the other side. Among the queries laid out at the start, failure rates and reason distributions by period and performance by template and channel ask along nearly fixed axes. Compute the counts grouped by date, template, channel, status, and failure reason once a day, keep them as a small table, and the dashboard reads that table instead of the source.
+
+The size of this table follows the number of axis combinations, not the number of messages. However many messages go out, a day's table has only as many rows as there are combinations of template, channel, and status. So it is light wherever you keep it. Compute it while the third option's batch writes Parquet, and nothing new has to stay on.
+
+What you gain is that the aggregates you open often are fast and cheap however much has piled up.
+
+You give up three things.
+
+-   <strong>You have to fix the questions in advance.</strong> To ask along an axis the table lacks, you have to go back to the source. If failure rates by hour of day become a new question, add the axis and recompute past periods. That the table can be rebuilt as long as the source remains is the same as with the third option's conversion. Retention analysis joined with the user table, and CS lookups, cannot be answered from this table to begin with.
+-   <strong>You have to keep only values that add up.</strong> Store the failure rate as a ratio, and widening the period to combine days gives you an average of ratios. Store the sent count and the failed count separately, and divide when you read. For values such as unique users, which cannot be found by adding per-day values, either keep a mergeable approximate sketch alongside or go back to the source.
+-   <strong>Late results change past tables.</strong> As Part 3 showed, delivery results arrive by webhook well afterward. When the delivery result of a message sent yesterday comes in today, yesterday's table changes. Each day, recompute not just yesterday but the last several days.
+
+This option fits when <strong>you open the same aggregates many times a day, as on a dashboard, and the axes you ask along rarely change</strong>.
+
 ### Side by side
 
-| | 1. Serverless query | 2. Analysis platform | 3. Parquet conversion | 4. Iceberg |
-| --- | --- | --- | --- | --- |
-| Always-on infrastructure | None | SQS · Lambda · platform | None (1 batch) | Catalog · engine · compaction |
-| Conversion | None | Continuous streaming | Once nightly | Nightly + compaction |
-| Query latency | High (tens of thousands of files per query) | Low | Low (only today is JSON) | Low |
-| Freshness | Immediate | Seconds to minutes | Through yesterday + today as JSON | Per commit |
-| Shape of the query cost | Per query | Always-on + per query | Only at conversion | Always-on + per query |
-| Copies of the data | 1 | 2 | 2 (source and converted) | 2 |
-| Right when | Queries are rare | Freshness and response time are requirements | Queries are frequent and you do not want more infrastructure | Several writers or frequent row deletes |
+| | 1. Serverless query | 2. Analysis platform | 3. Parquet conversion | 4. Iceberg | 5. Separate point lookups | 6. Precomputed aggregates |
+| --- | --- | --- | --- | --- | --- | --- |
+| Always-on infrastructure | None | SQS · Lambda · platform | None (1 batch) | Catalog · engine · compaction | None (billed per request) | None (added to the batch) |
+| Conversion | None | Continuous streaming | Once nightly | Nightly + compaction | Loaded in the batch or per object | Nightly + recompute the last few days |
+| Query latency | High (tens of thousands of files per query) | Low | Low (only today is JSON) | Low | Low for point lookups only | Low for the fixed aggregates only |
+| Freshness | Immediate | Seconds to minutes | Through yesterday + today as JSON | Per commit | Through yesterday, or seconds to minutes, depending on loading | Through yesterday |
+| Shape of the query cost | Per query | Always-on + per query | Only at conversion | Always-on + per query | At load + per query | Only at conversion |
+| Copies of the data | 1 | 2 | 2 (source and converted) | 2 | One more | One more small table |
+| Right when | Queries are rare | Freshness and response time are requirements | Queries are frequent and you do not want more infrastructure | Several writers or frequent row deletes | Only point lookups are frequent and the aggregation path should stay | The same aggregates are opened often and the axes rarely change |
 
 Lay the shape of the query cost from the table over a single day, and you can see when each of the three options pays.
 
@@ -274,20 +311,22 @@ The table shows that <strong>the first and second are the two ends and the third
 
 ### Choosing how to read
 
-None of the four is right every time. Choose by how often you ask, how recent the data you ask about has to be, and how much always-on infrastructure you can take on and tend.
+None of the six is right every time. Choose by how often you ask, how recent the data you ask about has to be, and how much always-on infrastructure you can take on and tend.
 
 -   <strong>If queries are rare, say once a quarter, point a serverless engine at the JSON as it is.</strong> What you gain is that there is nothing to build. What you give up is that every query pays again for listing files and parsing.
 -   <strong>If freshness and response time are requirements, load the history into an analysis platform.</strong> What you gain is freshness in seconds to minutes and fast queries. What you give up is an always-on pipeline and two copies of the data. If the platform and someone to tend it already exist, that price is not a new bill.
 -   <strong>If queries are frequent but data through yesterday is enough, and you do not want more always-on infrastructure, convert to Parquet.</strong> What you gain is that the price is paid in a lump, as one batch a day. What you give up is one batch, plus a UNION with the JSON to see today's data.
 -   <strong>If there are several writers or row-level deletes are frequent, put Iceberg on top.</strong> What you gain is concurrent commits and row-level deletes. What you give up is three always-on resources: a catalog, an engine, and compaction.
+-   <strong>If only CS point lookups are frequent and you want to keep the aggregation path, keep point lookups separate.</strong> What you gain is point lookups that stay fast however much has piled up. What you give up is one more copy of the data and a range of questions fixed by the key.
+-   <strong>If you open the same aggregates often and the axes rarely change, build the aggregates ahead of time.</strong> What you gain is fast, cheap aggregates however much has piled up. What you give up is questions fixed in advance, values kept so they add up, and recomputation for late results.
 
-This article assumed queries hundreds of times a day, data through yesterday being enough, and no wish to add always-on infrastructure. Those conditions land on the third option. Change the conditions and the answer changes. If queries drop to once a quarter, maintaining the batch is itself the waste and the first option is right; if freshness demands rise to seconds or minutes, or query latency becomes the user experience the way a failure-rate dashboard would, you have to move to the second.
+This article assumed queries hundreds of times a day, data through yesterday being enough, and no wish to add always-on infrastructure. Those conditions land on the third option. Change the conditions and the answer changes. If queries drop to once a quarter, maintaining the batch is itself the waste and the first option is right; if freshness demands rise to seconds or minutes, or query latency becomes the user experience the way a failure-rate dashboard would, you have to move to the second. If only CS lookups grow unusually frequent, keep the third option and attach the fifth beside it; if opening the same aggregates becomes frequent, attach the sixth.
 
 There is one more reason this decision is a light one. <strong>Compatibility.</strong> Parquet is the de facto standard columnar format of the analytics ecosystem, so DuckDB, Spark, Trino, Athena, BigQuery, and pandas all read it natively. Even if you start with no always-on engine and later move to the second option, there is no need to rebuild the data. The format choice does not bind the tool choice. So the engine can be settled later, after seeing how querying solidifies, at zero cost on the data side.
 
 ## Wrapping up
 
-If Part 3 was "where to store it", Part 4 was "how to read what you stored". What separated the four options was when, and by whom, the storage format gets split from the query format. Never split them and you pay every time you read; let an always-on pipeline split them and you pay all the time; let a batch split them and you pay once a day.
+If Part 3 was "where to store it", Part 4 was "how to read what you stored". What separated the six options was when, and by whom, the storage format gets split from the query format. Never split them and you pay every time you read; let an always-on pipeline split them and you pay all the time; let a batch split them and you pay once a day.
 
 Weigh it all and three things remain.
 

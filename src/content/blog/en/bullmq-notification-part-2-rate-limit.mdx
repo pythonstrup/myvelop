@@ -166,7 +166,7 @@ Let's compare the candidates on these criteria.
 -   Do rejections eat into the retry count?
 -   When the amount the external API can accept drops, does it drop along with it?
 
-There are three candidates: resending only the failed jobs, pausing the whole queue for a while, and lowering the send rate on your own.
+There are four candidates: resending only the failed jobs, pausing the whole queue for a while, narrowing the pause to the account, and lowering the send rate on your own.
 
 ### 1. Resend only the failed jobs after an interval
 
@@ -195,7 +195,30 @@ Calling `queue.rateLimit(ms)` puts the whole queue under a limit for that long, 
 
 This option fits when one queue sends to only one account, and it is clear that once a 429 comes, anything you send is rejected until that window closes.
 
-### 3. Lower the send rate on your own
+### 3. Narrow the pause to the account
+
+The weak spot of pausing the whole queue was how much it covers. Suppose one queue sends AlimTalk messages and text messages through different accounts. When a 429 comes from the AlimTalk account, the queue stops, and text messages wait too, even though their limit is fine. Narrow the pause to the account that got the 429, and the problem goes away.
+
+To narrow the pause, the counting has to be per account as well. If one limiter counts both accounts together, a burst on one side uses up the other side's room too. So this option becomes a structure that counts per account and pauses per account. There are three ways to build it.
+
+-   <strong>Split the queue per account.</strong> Each queue has its own limiter and its own pause, so you can apply the second option to each queue as it is.
+-   <strong>Use the per-key grouping your queue supports.</strong> Tag each job with its account as the key, and each group is counted on its own; when one group hits its limit, jobs from the other groups keep being taken.
+-   <strong>Keep a pause marker yourself.</strong> On a 429, write the account and a time calculated from `Retry-After` to a shared store such as Redis. Workers check this marker before calling the external API, and delay a paused account's jobs until that time instead of counting them as failures.
+
+What you gain is the second option's strengths with a narrower scope. Rejections end at one for that account, the retry count does not go down, and the other accounts' sends keep going out.
+
+What you give up depends on the way you build it. Splitting queues multiplies the queues and workers to manage by the number of accounts, and every new account needs its own queue and worker. Per-key grouping is only available if your queue supports it. With a marker of your own, workers still take a paused account's jobs only to delay them again, so wasted round trips continue while the pause lasts. Whichever way you choose, sends within the same account still pause together. Verification codes going out through the same AlimTalk account wait along with announcements.
+
+<details>
+<summary>In BullMQ</summary>
+
+The free version has no per-key grouping, so you either split queues per account or keep a pause marker yourself. With a marker, delay the job from inside it with `job.moveToDelayed(time, token)` and throw `DelayedError`. The official documentation states that moving a job with a special error like this does not increase `attemptsMade`. The paid BullMQ Pro supports groups. Give the worker a per-group limit and each group is counted on its own; when one group hits its limit, jobs from the other groups are still processed. On a 429, call `worker.rateLimitGroup(job, duration)` and then throw `Worker.RateLimitError()` to pause only that group.
+
+</details>
+
+This option fits when one queue sends to several accounts or several external APIs, and a 429 on one account must not hold back the others. With only one account, it is no different from the second option.
+
+### 4. Lower the send rate on your own
 
 When a 429 comes, slow the limiter down, and when there has been no 429 for a while, speed it back up little by little. Cutting sharply on a rejection and increasing slowly while successes continue is the same idea as TCP congestion control. The AWS SDK's adaptive retry mode works this way. A client-side rate limiter watches throttling responses and adjusts the send rate, delaying not only retries but first attempts too.
 
@@ -211,26 +234,27 @@ What you give up is just as clear. You have to take 429s on purpose to find the 
 
 This option fits when you do not know the external API's limit exactly or it changes often, and you cannot control others using the same account.
 
-### The three side by side
+### The four side by side
 
-Here is what each of the three sends next when, as in the earlier example, the external API's window fills up at second 3.
+With only one account, as in the earlier example, pausing per account is the same as pausing the whole queue, so here is what the other three send next when the window fills up at second 3.
 
 <BackoffLanesDiagram lang="en" />
 
-|  | Retry failed jobs only | Pause the whole queue | Lower the rate |
-| --- | --- | --- | --- |
-| Other jobs after a 429 | Keep sending and get rejected | Stop | Go out at the lowered rate |
-| `Retry-After` | Applied to the failed job only | Applied to the whole queue | Combined with a pause |
-| Retry count | Drops by one per rejection | Does not drop | Uses fewer, as there are fewer rejections |
-| When the API accepts less | Cannot follow | Cannot follow | Drops with it |
-| What you build | Nothing | Code that picks out 429s and pauses | A limiter that changes its rate |
+|  | Retry failed jobs only | Pause the whole queue | Pause per account | Lower the rate |
+| --- | --- | --- | --- | --- |
+| Other jobs after a 429 | Keep sending and get rejected | Stop | Stop only on that account | Go out at the lowered rate |
+| `Retry-After` | Applied to the failed job only | Applied to the whole queue | Applied to that account only | Combined with a pause |
+| Retry count | Drops by one per rejection | Does not drop | Does not drop | Uses fewer, as there are fewer rejections |
+| When the API accepts less | Cannot follow | Cannot follow | Cannot follow | Drops with it |
+| What you build | Nothing | Code that picks out 429s and pauses | A structure that counts and pauses per account | A limiter that changes its rate |
 
 ### Choosing how to back off
 
-You do not have to pick only one of the three. You can mix them, for example by pausing the queue and starting at a lower rate when it reopens. Which one to build on depends on how often 429s come, and why.
+You do not have to pick only one of the four. You can mix them, for example by pausing the queue and starting at a lower rate when it reopens. Which one to build on depends on how often 429s come, and why.
 
 -   <strong>If 429s come rarely, one or two at a time, resending only the failed jobs is enough.</strong> What you gain is using the queue's default retries as they are. What you give up is that when 429s bunch up, rejections keep coming and the retry count drops fast.
 -   <strong>If the queue serves only one account and a 429 blocks the whole window, pause the whole queue.</strong> What you gain is that rejections end at one. What you give up is that urgent sends wait too.
+-   <strong>If one queue sends to several accounts, narrow the pause to the account.</strong> What you gain is that the other accounts' sends keep going out. What you give up is having to build a structure that counts and pauses per account.
 -   <strong>If you do not know the share that is left or it changes often, lower the rate on your own.</strong> What you gain is following the limit as it changes. What you give up is finding the limit by taking 429s, and not using the whole limit in the meantime.
 
 Whichever you choose, some sends never make it out. Suppose the external API did not respond for 30 minutes. If jobs that used up their retries are deleted right away, the record of whom to resend to disappears with them. Keep failed jobs for a set period, and once the external API is back, you can pick out only the failures and enqueue them again. BullMQ lets you give `removeOnFail` a retention period, and SQS supports redrive, which moves messages that piled up in a dead-letter queue back to the original queue.
@@ -319,7 +343,7 @@ The four are in order of how much is shared. The more you share, the more precis
 Part 2 broke "how to respect the external API's limit" into three questions.
 
 -   <strong>How to count the limit</strong> — the less you know about how the other side counts and the more you need to use the limit to the full, the further you move from a fixed window toward a sliding window.
--   <strong>How to back off when the limit is exceeded</strong> — if 429s are rare, resend only the failed jobs; if the whole window is blocked, pause the queue; if you do not know the share that is left, lower the rate.
+-   <strong>How to back off when the limit is exceeded</strong> — if 429s are rare, resend only the failed jobs; if the whole window is blocked, pause the queue; if the queue sends to several accounts, pause only that account; if you do not know the share that is left, lower the rate.
 -   <strong>How to divide the limit when several services share one account</strong> — how much the two services can share decides the answer.
 
 In all three questions, what you know about the external API changed the answer: how it counts, whether it tells you how long to wait, and who else uses the same account. What a limiter holds to is the number we count. Start by writing down where it parts ways with the number the external API counts.
