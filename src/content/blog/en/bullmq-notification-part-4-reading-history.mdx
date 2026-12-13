@@ -347,7 +347,7 @@ The fifth and sixth options do not stand in this line. They do not replace the o
 
 ### Choosing how to read
 
-None of the six is right every time. Hold up how often you ask, how recent the data you ask about has to be, and how much always-on infrastructure you can take on and tend, and the options worth a look narrow down.
+Three things separate the ways to read: how often you ask, how recent the data you ask about has to be, and how much always-on infrastructure you can take on and tend.
 
 -   <strong>If queries are rare, say once a quarter, you can consider pointing a serverless engine at the JSON as it is.</strong> What you gain is that there is nothing to build. What you give up is that every query pays again for listing files and parsing.
 -   <strong>If freshness and response time are requirements, loading the history into an analysis platform is worth a look.</strong> What you gain is freshness in seconds to minutes and fast queries. What you give up is an always-on pipeline and two copies of the data. If the platform and someone to tend it already exist, that price is not a new bill.
@@ -414,7 +414,7 @@ Second, <strong>freshness demand and query frequency are different axes.</strong
 
 Third, some decisions can wait and <strong>some cannot</strong>. Format conversion and engine choice can be redone retroactively as long as the source survives, so they can wait. Which fields to store, by contrast, cannot be redone. Putting `user_id` into the schema back in Part 3 is what made this article's user-axis analysis possible. What you did not keep at write time cannot be conjured later, no matter what format you convert to.
 
-This is where the series ends. Part 1 weighed where to hand off delivery, Part 2 how to respect the external API's limit, and Parts 3 and 4 where to store the delivery history and how to read it. No decision had an answer that was always right, and each time the answer turned on conditions such as how many servers you run, what you know about the external API, and what you ask and how often. If you are about to build a notification server, start by writing down those conditions.
+This is where the series ends. It followed the path a single notification takes and stopped at each decision along the way. Part 1 covered the point where a request is handed over to sending, Part 2 the external API's limit, Part 3 the point where results pile up as history, and Part 4 the point where that history is read back. At each stop, the options sat side by side with what each gains and gives up. Which side to stand on depends on where your own service stands today.
 
 ## References
 
