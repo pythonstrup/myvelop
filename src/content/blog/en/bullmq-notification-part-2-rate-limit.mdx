@@ -2,7 +2,7 @@
 title: "Designing a Notification Server, Part 2 - How to Respect an External API's Rate Limit"
 description: "Even when the worker holds to 100 per five seconds, the API can return 429. Part 2 weighs how to count the limit, back off, and divide it on a shared account."
 pubDate: "2026-07-20T21:00:00+09:00"
-updatedDate: "2026-11-22T21:00:00+09:00"
+updatedDate: "2026-12-13T21:00:00+09:00"
 tags: ["architecture", "rate limit", "redis"]
 series: "Designing a Notification Server"
 seriesOrder: 2
@@ -15,6 +15,7 @@ import TokenBucketDemo from "@/materials/bullmq-notification-part-2-rate-limit/T
 import AdaptiveRateDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AdaptiveRateDiagram";
 import BackoffLanesDiagram from "@/materials/bullmq-notification-part-2-rate-limit/BackoffLanesDiagram";
 import SharedAccountDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SharedAccountDiagram";
+import AccountPauseDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AccountPauseDiagram";
 
 ## Introduction
 
@@ -198,6 +199,10 @@ This option fits when one queue sends to only one account, and it is clear that 
 ### 3. Narrow the pause to the account
 
 The weak spot of pausing the whole queue was how much it covers. Suppose one queue sends AlimTalk messages and text messages through different accounts. When a 429 comes from the AlimTalk account, the queue stops, and text messages wait too, even though their limit is fine. Narrow the pause to the account that got the 429, and the problem goes away.
+
+The top shows what happens to text messages when the whole queue pauses, and the bottom when only the AlimTalk account pauses.
+
+<AccountPauseDiagram lang="en" />
 
 To narrow the pause, the counting has to be per account as well. If one limiter counts both accounts together, a burst on one side uses up the other side's room too. So this option becomes a structure that counts per account and pauses per account. There are three ways to build it.
 

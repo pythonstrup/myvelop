@@ -2,7 +2,7 @@
 title: "Designing a Notification Server, Part 4 - How to Read the History You Stored"
 description: "JSON history on S3 is hard to query. Part 4 weighs six options, from serverless queries to Parquet, a lookup store, and rollups, by query rate and freshness."
 pubDate: "2026-08-13T21:00:00+09:00"
-updatedDate: "2026-11-22T21:00:00+09:00"
+updatedDate: "2026-12-13T21:00:00+09:00"
 tags: ["parquet","aws","architecture","s3","duckdb","athena"]
 series: "Designing a Notification Server"
 seriesOrder: 4
@@ -13,6 +13,7 @@ import FlattenDiagram from "@/materials/bullmq-notification-part-4-reading-histo
 import ParquetLayoutDemo from "@/materials/bullmq-notification-part-4-reading-history/ParquetLayoutDemo";
 import QueryCostTimingDiagram from "@/materials/bullmq-notification-part-4-reading-history/QueryCostTimingDiagram";
 import RangeReadDemo from "@/materials/bullmq-notification-part-4-reading-history/RangeReadDemo";
+import RatioSumDiagram from "@/materials/bullmq-notification-part-4-reading-history/RatioSumDiagram";
 import RowGroupPruningDemo from "@/materials/bullmq-notification-part-4-reading-history/RowGroupPruningDemo";
 import SmallFilesDemo from "@/materials/bullmq-notification-part-4-reading-history/SmallFilesDemo";
 
@@ -289,25 +290,41 @@ You give up three things.
 -   <strong>You have to keep only values that add up.</strong> Store the failure rate as a ratio, and widening the period to combine days gives you an average of ratios. Store the sent count and the failed count separately, and divide when you read. For values such as unique users, which cannot be found by adding per-day values, either keep a mergeable approximate sketch alongside or go back to the source.
 -   <strong>Late results change past tables.</strong> As Part 3 showed, delivery results arrive by webhook well afterward. When the delivery result of a message sent yesterday comes in today, yesterday's table changes. Each day, recompute not just yesterday but the last several days.
 
+Suppose 10 of 100 sends fail on the first day and 9 of 900 fail on the next; the failure rate over both days then comes out one way if the table keeps ratios and another if it keeps counts.
+
+<RatioSumDiagram lang="en" />
+
 This option fits when <strong>you open the same aggregates many times a day, as on a dashboard, and the axes you ask along rarely change</strong>.
 
 ### Side by side
 
-| | 1. Serverless query | 2. Analysis platform | 3. Parquet conversion | 4. Iceberg | 5. Separate point lookups | 6. Precomputed aggregates |
-| --- | --- | --- | --- | --- | --- | --- |
-| Always-on infrastructure | None | SQS · Lambda · platform | None (1 batch) | Catalog · engine · compaction | None (billed per request) | None (added to the batch) |
-| Conversion | None | Continuous streaming | Once nightly | Nightly + compaction | Loaded in the batch or per object | Nightly + recompute the last few days |
-| Query latency | High (tens of thousands of files per query) | Low | Low (only today is JSON) | Low | Low for point lookups only | Low for the fixed aggregates only |
-| Freshness | Immediate | Seconds to minutes | Through yesterday + today as JSON | Per commit | Through yesterday, or seconds to minutes, depending on loading | Through yesterday |
-| Shape of the query cost | Per query | Always-on + per query | Only at conversion | Always-on + per query | At load + per query | Only at conversion |
-| Copies of the data | 1 | 2 | 2 (source and converted) | 2 | One more | One more small table |
-| Right when | Queries are rare | Freshness and response time are requirements | Queries are frequent and you do not want more infrastructure | Several writers or frequent row deletes | Only point lookups are frequent and the aggregation path should stay | The same aggregates are opened often and the axes rarely change |
+| | 1. Serverless query | 2. Analysis platform | 3. Parquet conversion | 4. Iceberg |
+| --- | --- | --- | --- | --- |
+| Always-on infrastructure | None | SQS · Lambda · platform | None (1 batch) | Catalog · engine · compaction |
+| Conversion | None | Continuous streaming | Once nightly | Nightly + compaction |
+| Query latency | High (tens of thousands of files per query) | Low | Low (only today is JSON) | Low |
+| Freshness | Immediate | Seconds to minutes | Through yesterday + today as JSON | Per commit |
+| Shape of the query cost | Per query | Always-on + per query | Only at conversion | Always-on + per query |
+| Copies of the data | 1 | 2 | 2 (source and converted) | 2 |
+| Right when | Queries are rare | Freshness and response time are requirements | Queries are frequent and you do not want more infrastructure | Several writers or frequent row deletes |
 
 Lay the shape of the query cost from the table over a single day, and you can see when each of the three options pays.
 
 <QueryCostTimingDiagram lang="en" />
 
 The table shows that <strong>the first and second are the two ends and the third sits between them</strong>. The first option builds nothing and pays every time it reads; the second pays continuously and pays little when it reads. The third piles that price into once a day. Frequency does not line the three up in a row, though. The more frequent the queries, the faster the first option degrades in both time and money, but that does not push you toward the second. <strong>Frequency is the axis that retires the first option, and what separates the second from the third is freshness and always-on infrastructure.</strong>
+
+The fifth and sixth options do not stand in this line. They do not replace the options above; they attach beside them, each taking one kind of question off their hands. Set apart on their own, the two look like this.
+
+| | 5. Separate point lookups | 6. Precomputed aggregates |
+| --- | --- | --- |
+| Question it takes over | CS point lookups | Fixed aggregates |
+| Always-on infrastructure | None (billed per request) | None (added to the batch) |
+| When it is filled | In the nightly batch or per object | Nightly + recompute the last few days |
+| Freshness | Through yesterday, or seconds to minutes, depending on loading | Through yesterday |
+| Shape of the query cost | At load + per query | Only at conversion |
+| Copies of the data | One more | One more small table |
+| Right when | Only point lookups are frequent and the aggregation path should stay | The same aggregates are opened often and the axes rarely change |
 
 ### Choosing how to read
 

@@ -2,7 +2,7 @@
 title: "알림 서버 설계하기 2편 - 외부 API의 한도를 어떻게 지킬 것인가"
 description: "워커가 5초에 100건을 지켜도 외부 API는 429를 돌려줄 수 있다. 2편에서는 한도를 세는 방식, 한도를 넘었을 때 물러서는 방식, 같은 계정을 여럿이 쓸 때 한도를 나누는 방식을 후보별로 따진다."
 pubDate: "2026-07-20T21:00:00+09:00"
-updatedDate: "2026-11-22T21:00:00+09:00"
+updatedDate: "2026-12-13T21:00:00+09:00"
 tags: ["architecture", "rate limit", "redis"]
 series: "알림 서버 설계하기"
 seriesOrder: 2
@@ -15,6 +15,7 @@ import TokenBucketDemo from "@/materials/bullmq-notification-part-2-rate-limit/T
 import AdaptiveRateDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AdaptiveRateDiagram";
 import BackoffLanesDiagram from "@/materials/bullmq-notification-part-2-rate-limit/BackoffLanesDiagram";
 import SharedAccountDiagram from "@/materials/bullmq-notification-part-2-rate-limit/SharedAccountDiagram";
+import AccountPauseDiagram from "@/materials/bullmq-notification-part-2-rate-limit/AccountPauseDiagram";
 
 ## 들어가며
 
@@ -198,6 +199,10 @@ Nginx의 `limit_req`는 leaky bucket 방식으로 요청을 제한한다. redis-
 ### 3. 멈추는 범위를 계정으로 좁힌다
 
 큐 전체를 멈추는 방식의 약점은 범위였다. 큐 하나가 알림톡과 문자를 서로 다른 계정으로 보내고 있다고 해 보자. 알림톡 계정에서 429가 오면 큐가 멈추고, 한도에 아무 문제가 없는 문자까지 기다린다. 멈출 대상을 429를 받은 계정으로 좁히면 이 문제가 사라진다.
+
+위는 큐 전체를 멈출 때, 아래는 알림톡 계정만 멈출 때 문자 작업이 어떻게 되는지 보여 준다.
+
+<AccountPauseDiagram />
 
 범위를 좁히려면 세는 것도 계정별이어야 한다. limiter 하나로 두 계정을 함께 세면 한쪽에 발송이 몰릴 때 다른 쪽의 자리까지 써 버린다. 그래서 이 안은 계정마다 세고 계정마다 멈추는 구조가 된다. 만드는 길은 셋이다.
 

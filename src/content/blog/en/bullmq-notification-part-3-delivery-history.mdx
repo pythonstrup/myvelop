@@ -2,7 +2,7 @@
 title: "Designing a Notification Server, Part 3 - Where to Store Delivery History"
 description: "The external API's console cannot tell you who got what. Part 3 weighs when and in what shape to record history, where to store it, and where to get results."
 pubDate: "2026-07-25T21:00:00+09:00"
-updatedDate: "2026-11-22T21:00:00+09:00"
+updatedDate: "2026-12-13T21:00:00+09:00"
 tags: ["architecture", "aws", "s3"]
 series: "Designing a Notification Server"
 seriesOrder: 3
@@ -10,6 +10,7 @@ socialImage: "../../../assets/blog/bullmq-notification-part-3-delivery-history/o
 ---
 
 import CoupledHistoryDemo from "@/materials/bullmq-notification-part-3-delivery-history/CoupledHistoryDemo";
+import PullResultsDiagram from "@/materials/bullmq-notification-part-3-delivery-history/PullResultsDiagram";
 import SerialFanoutDemo from "@/materials/bullmq-notification-part-3-delivery-history/SerialFanoutDemo";
 
 ## Introduction
@@ -298,6 +299,10 @@ SNS fan-out gave up consistency because SNS only delivers events and does not ke
 
 The worker writes events to the stream, and the archive and the analytics load each become a consumer that reads the same stream on its own. For the archive, attach the Firehose from the previous option as a consumer and have it batch-write to S3. Records stay in the stream for the retention period even after they are read, and each consumer keeps track of how far it has read, so when one side stops and comes back, it picks up where it stopped. <strong>It is fan-out, yet it falls behind and catches up.</strong> The two paths are independent of each other, so freshness is seconds, as with SNS fan-out.
 
+Put the same outage through SNS fan-out and a log stream side by side, and the two part ways after recovery.
+
+<SerialFanoutDemo variant="stream" lang="en" client:visible />
+
 How far it can catch up is bounded by the retention period. Kinesis Data Streams keeps records for 24 hours by default and can extend that up to 365 days, with extra charges beyond 24 hours. An outage longer than the retention period still has to be backfilled by replaying from S3. S3 remains the long-term source that keeps two years, and the stream acts as the source only for its retention period.
 
 Consumers process each record at least once, as with the other options. The same event can be written twice, but decision 3 already chose to filter at the final history, so there is nothing extra to do.
@@ -377,6 +382,10 @@ In exchange, validation moves behind the queue. A request with a bad signature s
 ### 4. Pull from a result lookup API instead of webhooks
 
 The three options above all wait for the external API to tell us. We can flip the direction and go ask. If the external API offers a result lookup API, the premise from decision 2, receiving results by webhook, is open to a second look. On a set interval, gather the messages whose delivery result is still unknown, ask the lookup API, and put only the terminal results into the history S3. Everything after that is the same as in the three options above.
+
+With webhooks and pulling drawn one above the other, the arrows flip direction and the pulling side gains a list of what to ask about.
+
+<PullResultsDiagram lang="en" />
 
 <strong>There is no endpoint to open.</strong> There are no incoming requests to validate and no spike to absorb right after a bulk send. We set the pace of asking, so nothing piles up in the first place. Since we ask only about messages we sent, results of sends that left outside the system do not mix in either.
 
